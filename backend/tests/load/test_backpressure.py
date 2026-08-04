@@ -87,9 +87,7 @@ def _encode_few_pixels_many_bytes() -> bytes:
 async def _rejection_latencies(payload: bytes, count: int = 30) -> list[float]:
     """Fire a burst and return the latencies of the rejected requests only."""
     async with httpx.AsyncClient(base_url=BASE_URL, timeout=60.0) as client:
-        results = await asyncio.gather(
-            *(fire_one(client, payload) for _ in range(count))
-        )
+        results = await asyncio.gather(*(fire_one(client, payload) for _ in range(count)))
     return [r.elapsed_ms for r in results if r.status == 503]
 
 
@@ -147,17 +145,15 @@ class TestBackpressure:
         *pixels* by 133x, which only decode cost tracks. Flat latency across
         that means no decode is happening before the semaphore.
         """
-        many_pixels = _encode_many_pixels_few_bytes()   # 12.0 MP, ~385 KB
-        few_pixels = _encode_few_pixels_many_bytes()    # 0.09 MP, ~88 KB
+        many_pixels = _encode_many_pixels_few_bytes()  # 12.0 MP, ~385 KB
+        few_pixels = _encode_few_pixels_many_bytes()  # 0.09 MP, ~88 KB
 
         many_rejects = await _rejection_latencies(many_pixels)
         await asyncio.sleep(2.0)  # let the queue drain between bursts
         few_rejects = await _rejection_latencies(few_pixels)
 
         if len(many_rejects) < 3 or len(few_rejects) < 3:
-            pytest.skip(
-                "not enough rejections; lower INFERENCE_ACQUIRE_TIMEOUT_SECONDS"
-            )
+            pytest.skip("not enough rejections; lower INFERENCE_ACQUIRE_TIMEOUT_SECONDS")
 
         many_median = statistics.median(many_rejects)
         few_median = statistics.median(few_rejects)

@@ -4,9 +4,13 @@ Production-grade object detection over images, video files, and live webcam.
 FastAPI + ONNX Runtime backend, React/TypeScript frontend, PostgreSQL persistence,
 Celery video pipeline, Prometheus metrics — all runnable with `docker compose up`.
 
-> **Status: Phase 0 complete.** The inference core, its test suite, and a measured
-> performance baseline exist. The API, database, and frontend land in Phase 1.
-> See [Roadmap](#roadmap).
+> **Status: Phase 1 complete.** `docker compose up` gives a working stack:
+> upload an image in the browser, see boxes drawn on it, and find the result in
+> Postgres. Webcam and video land in Phase 2. See [Roadmap](#roadmap).
+
+```bash
+docker compose up -d      # then open http://localhost:3000
+```
 
 ---
 
@@ -104,7 +108,7 @@ pre/post-processing from a liability into a verified property.
 
 | Decision | Rationale |
 |---|---|
-| ONNX Runtime, not PyTorch | ~500 MB runtime image instead of ~4–6 GB. `ultralytics` is a dev-only export tool and is never imported at runtime. [ADR-0001](docs/adr/0001-onnx-runtime-cpu.md) |
+| ONNX Runtime, not PyTorch | Measured **784 MB** runtime image instead of ~4–6 GB with torch. `ultralytics` is a dev-only export tool and is never imported at runtime. [ADR-0001](docs/adr/0001-onnx-runtime-cpu.md) |
 | CPU-only, deliberately | The available GPU is a 2 GB MX350 on a 2022 driver. `onnxruntime.get_available_providers()` reports `CPUExecutionProvider` only. GPU fallback code would be untestable on this hardware. |
 | Bounded concurrency + fast rejection | One inference saturates all 4 cores. Requests are admission-controlled by a semaphore and rejected with 503 rather than queued indefinitely. [ADR-0002](docs/adr/0002-bounded-concurrency.md) |
 | Class-aware NMS | OpenCV's `NMSBoxes` is class-agnostic and would suppress a person standing in front of a bus. Solved by offsetting boxes into per-class coordinate bands. |
@@ -188,7 +192,15 @@ pytest --cov=app --cov-report=term-missing        # coverage
 ruff check . && mypy app                          # lint + types
 ```
 
-Current: **70 tests, 95.2 % coverage** on the inference core.
+Current: **186 backend tests (86.2 % coverage), 16 frontend unit tests, 4 browser
+E2E tests.** `app/services/detection_service.py` — the admission-control core —
+is at 100 %.
+
+```bash
+pytest tests -q                      # backend: 186 tests
+cd ../frontend && npx vitest run     # frontend: 16 tests
+npx playwright test                  # E2E: needs `docker compose up -d`
+```
 
 The suite is weighted toward pure functions and one golden-file regression test,
 because that is where coverage carries information. The golden test runs the real
@@ -207,7 +219,7 @@ It also pins three specific regressions:
 | Phase | Scope | Status |
 |---|---|---|
 | **0 — Foundation** | Repo, tooling, ONNX export, inference core, benchmark gate | **Complete** |
-| **1 — MVP** | `/detect/image`, Postgres + Alembic, structlog, React upload UI, Compose `core` | Next |
+| **1 — MVP** | `/detect/image`, Postgres + Alembic, structlog, React upload UI, Docker Compose | **Complete** |
 | **2 — Webcam + Video** | In-browser inference + parity test, Celery video pipeline, history/stats, export, rate limiting | Planned |
 | **3 — Hardening** | Prometheus + provisioned Grafana, 85 % coverage, load tests, CI, docs | Planned |
 | **4 — Advanced** | JWT auth, WebSocket progress, multi-model registry, batch, E2E | Planned |

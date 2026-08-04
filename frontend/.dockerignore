@@ -1,0 +1,10 @@
+# node_modules is reinstalled from the lockfile inside the image; sending the
+# host copy would ship platform-specific binaries and a huge build context.
+node_modules
+dist
+coverage
+.vite
+*.log
+.env
+.env.*
+!.env.example

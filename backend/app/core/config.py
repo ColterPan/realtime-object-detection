@@ -20,9 +20,26 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 REPO_ROOT = BACKEND_ROOT.parent
 
-# Rejected outright in production. Keeps a copy-pasted example value from ever
-# becoming a real signing key.
-PLACEHOLDER_MARKERS = ("change_me", "generate_with", "your_", "example")
+# The shipped development defaults, named so the production guard can compare
+# against them exactly. Defining them here rather than inline is deliberate: an
+# earlier version relied only on the substring list below, and the default
+# "...change-me" (hyphen) did not match the marker "change_me" (underscore), so
+# the insecure default passed the production check. A silent hole in exactly the
+# control meant to prevent silent holes.
+INSECURE_JWT_DEFAULT = "insecure-development-key-change-me"  # noqa: S105
+INSECURE_DB_PASSWORDS = frozenset({"detection", "postgres", "password", "changeme"})
+
+# Substring markers catch hand-edited variants the exact comparison would miss.
+PLACEHOLDER_MARKERS = (
+    "change_me",
+    "change-me",
+    "changeme",
+    "generate_with",
+    "your_",
+    "example",
+    "insecure",
+    "placeholder",
+)
 
 
 class Settings(BaseSettings):
@@ -104,7 +121,7 @@ class Settings(BaseSettings):
     # ---- Auth (Phase 4) ----
     # Same rationale as postgres_password: obviously-fake default, rejected in
     # production by validate_runtime().
-    jwt_secret_key: str = "insecure-development-key-change-me"  # noqa: S105
+    jwt_secret_key: str = INSECURE_JWT_DEFAULT
     jwt_algorithm: str = "HS256"
     jwt_access_token_expire_minutes: int = Field(default=30, ge=1)
     jwt_refresh_token_expire_days: int = Field(default=7, ge=1)
@@ -167,9 +184,7 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [
-            origin.strip()
-            for origin in self.cors_origins.split(",")
-            if origin.strip()
+            origin.strip() for origin in self.cors_origins.split(",") if origin.strip()
         ]
 
     @property
@@ -196,7 +211,11 @@ class Settings(BaseSettings):
 
         if self.is_production:
             secret = self.jwt_secret_key.lower()
-            if any(marker in secret for marker in PLACEHOLDER_MARKERS):
+            # Exact match first: cannot drift out of sync with the default.
+            # Substring markers second: catches hand-edited variants.
+            if self.jwt_secret_key == INSECURE_JWT_DEFAULT or any(
+                marker in secret for marker in PLACEHOLDER_MARKERS
+            ):
                 raise ValueError(
                     "JWT_SECRET_KEY is still a placeholder. Generate one with: "
                     "python -c 'import secrets; print(secrets.token_urlsafe(32))'"
@@ -205,7 +224,7 @@ class Settings(BaseSettings):
                 raise ValueError("JWT_SECRET_KEY must be at least 32 characters")
 
             # The dev-convenience database default must never reach production.
-            if self.postgres_password in ("detection", "postgres", "password"):
+            if self.postgres_password.lower() in INSECURE_DB_PASSWORDS:
                 raise ValueError(
                     "POSTGRES_PASSWORD is a well-known default and cannot be used "
                     "in production. Set a real value in the environment."

@@ -1,0 +1,26 @@
+# The venv is ~1.4GB across ~47k files and is rebuilt inside the image from
+# requirements.txt. Sending it would dominate the build context and ship
+# Windows-built binaries into a Linux image.
+.venv
+venv
+__pycache__
+*.py[cod]
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+htmlcov
+coverage.xml
+
+# Tests and dev-only tooling are not needed at runtime.
+tests
+scripts/benchmark_results_*.json
+
+# Secrets never enter an image layer.
+.env
+.env.*
+!.env.example
+
+data/
+*.onnx
+*.pt

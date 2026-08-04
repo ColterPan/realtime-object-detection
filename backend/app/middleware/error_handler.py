@@ -96,11 +96,11 @@ def register_exception_handlers(app: FastAPI) -> None:
             }
             for error in exc.errors()
         ]
-        logger.warning(
-            "request validation failed", path=request.url.path, errors=details
-        )
+        logger.warning("request validation failed", path=request.url.path, errors=details)
         return _json_error(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            # Starlette renamed ENTITY -> CONTENT to match the current RFC. The
+            # wire status is 422 either way; only the constant changed.
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             error_code="VALIDATION_FAILED",
             message="Request failed validation.",
             request_id=_request_id(request),
@@ -121,9 +121,7 @@ def register_exception_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(Exception)
-    async def handle_unexpected_error(
-        request: Request, exc: Exception
-    ) -> JSONResponse:
+    async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
         """Anything unanticipated.
 
         Full traceback to the logs; a generic message plus the request ID to the

@@ -154,11 +154,7 @@ class DetectionService:
         )
 
     def _resolve_confidence(self, value: float | None) -> float:
-        return (
-            value
-            if value is not None
-            else self._settings.default_confidence_threshold
-        )
+        return value if value is not None else self._settings.default_confidence_threshold
 
     def _resolve_iou(self, value: float | None) -> float:
         return value if value is not None else self._settings.default_iou_threshold
@@ -187,9 +183,7 @@ class DetectionService:
             )
         )
 
-    async def _run_guarded(
-        self, work: Callable[[], InferenceResult]
-    ) -> DetectionOutcome:
+    async def _run_guarded(self, work: Callable[[], InferenceResult]) -> DetectionOutcome:
         """Run `work` in the thread pool under admission control and timeouts.
 
         Single implementation of the ADR-0002 contract, shared by every entry

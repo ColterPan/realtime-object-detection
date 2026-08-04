@@ -93,8 +93,10 @@ services:
       dockerfile: ../docker/Dockerfile.frontend
       target: runtime
     restart: unless-stopped
+    # 8080 inside, because the container drops to a non-root user and ports
+    # below 1024 require privileges.
     ports:
-      - "3000:80"
+      - "3000:8080"
     depends_on:
       - api
 

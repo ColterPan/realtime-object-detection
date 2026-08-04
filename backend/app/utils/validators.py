@@ -54,7 +54,7 @@ IMAGE_SIGNATURES: tuple[tuple[int, bytes, str], ...] = (
 )
 
 VIDEO_SIGNATURES: tuple[tuple[int, bytes, str], ...] = (
-    (4, b"ftyp", "mp4"),            # MP4/MOV share the ISO-BMFF ftyp box
+    (4, b"ftyp", "mp4"),  # MP4/MOV share the ISO-BMFF ftyp box
     (0, b"\x1a\x45\xdf\xa3", "matroska"),  # MKV and WebM
     (8, b"AVI ", "avi"),
 )

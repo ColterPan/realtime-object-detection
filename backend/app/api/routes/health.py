@@ -66,9 +66,7 @@ async def health(
     service = getattr(request.app.state, "detection_service", None)
 
     if detector is None or service is None:
-        services["model"] = ServiceHealth(
-            status="unhealthy", detail="model not loaded"
-        )
+        services["model"] = ServiceHealth(status="unhealthy", detail="model not loaded")
         inference = InferenceStats(
             model_name=settings.default_model,
             in_flight=0,
