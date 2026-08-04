@@ -1,0 +1,115 @@
+[project]
+name = "object-detection-backend"
+version = "0.1.0"
+description = "Real-time object detection API — FastAPI + ONNX Runtime"
+# 3.12 is the tested and shipped target: it is the local interpreter, the Docker
+# base image, and the CI matrix. Earlier versions may work but are unverified,
+# and numpy 2.5's bundled stubs require 3.12 syntax to type-check at all.
+requires-python = ">=3.12"
+license = { text = "AGPL-3.0-or-later" }
+
+# ---------------------------------------------------------------------------
+# Ruff — lint + format. Replaces black/isort/flake8/pyupgrade in one tool.
+# ---------------------------------------------------------------------------
+[tool.ruff]
+line-length = 90
+target-version = "py312"
+extend-exclude = ["migrations/versions", ".venv"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",   # pycodestyle
+    "F",        # pyflakes
+    "I",        # isort
+    "N",        # pep8-naming
+    "UP",       # pyupgrade
+    "B",        # bugbear
+    "C4",       # comprehensions
+    "SIM",      # simplify
+    "RUF",      # ruff-specific
+    "ASYNC",    # async antipatterns (blocking calls in async defs)
+    "S",        # bandit security rules
+    "T20",      # flake8-print — enforces "logging, not print"
+    "RET",      # return simplification
+    "PTH",      # prefer pathlib
+    "BLE",      # blind except — must be justified with an explicit noqa
+]
+ignore = [
+    "S101",     # assert — legitimate in tests
+    "B008",     # function call in default arg — this is how FastAPI Depends() works
+    "RET504",   # named variable before return often aids readability
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Scripts are CLIs: printing structured output and importing after sys.path setup
+# are both intentional there.
+"scripts/*" = ["T20", "E402"]
+"tests/*" = ["S105", "S106", "PLR2004"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app"]
+
+# ---------------------------------------------------------------------------
+# mypy — strict enough to catch real bugs, not so strict it fights the stack.
+# ---------------------------------------------------------------------------
+[tool.mypy]
+python_version = "3.12"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+strict_equality = true
+exclude = ["migrations/", "\\.venv/"]
+
+[[tool.mypy.overrides]]
+# These ship without type stubs. Untyped is accurate; pretending otherwise
+# with hand-written stubs would be worse.
+module = ["cv2.*", "onnxruntime.*", "ultralytics.*", "celery.*", "locust.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "tests.*"
+disallow_untyped_defs = false
+
+# ---------------------------------------------------------------------------
+# pytest
+# ---------------------------------------------------------------------------
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+addopts = [
+    "--strict-markers",
+    "--strict-config",
+    "-ra",
+]
+markers = [
+    "unit: pure functions, no I/O (fast)",
+    "integration: needs Postgres/Redis",
+    "slow: excluded from the default run",
+    "parity: cross-checks Python against the TypeScript pipeline",
+]
+
+[tool.coverage.run]
+source = ["app"]
+branch = true
+omit = [
+    "app/main.py",            # wiring, covered by integration tests instead
+    "app/workers/celery_app.py",
+    "*/migrations/*",
+    "*/__init__.py",
+]
+
+[tool.coverage.report]
+precision = 1
+show_missing = true
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+    "\\.\\.\\.",              # Protocol method bodies
+]

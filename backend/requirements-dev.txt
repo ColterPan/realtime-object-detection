@@ -1,0 +1,32 @@
+# ---------------------------------------------------------------------------
+# DEV/CI dependencies. Never installed into the runtime image.
+#
+# `ultralytics` lives here and ONLY here. It exists to export .onnx weights
+# once (scripts/export_model.py); no application code may import it. It drags
+# in torch (~2.5GB), which is exactly why it is quarantined to this file.
+# ---------------------------------------------------------------------------
+
+-r requirements.txt
+
+# ---- Model export (pulls torch — dev machines/CI only) ----
+ultralytics>=8.3,<9
+
+# ---- Testing ----
+pytest>=8.3,<9
+pytest-asyncio>=0.24,<1
+pytest-cov>=6.0,<8
+httpx>=0.28,<1                  # ASGI transport for FastAPI integration tests
+
+# ---- Lint / types ----
+ruff>=0.8,<1
+mypy>=1.13,<2
+types-redis>=4.6
+
+# ---- Benchmarking (scripts/benchmark.py) ----
+psutil>=6.1,<8                  # process RSS measurement, to validate the memory budget
+
+# ---- Load testing (run manually, never in CI — see ADR-0003) ----
+locust>=2.32,<3
+
+# ---- Hooks ----
+pre-commit>=4.0,<5

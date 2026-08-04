@@ -1,0 +1,35 @@
+# ---------------------------------------------------------------------------
+# RUNTIME dependencies only.
+#
+# CRITICAL: torch / ultralytics MUST NOT appear here. They are dev-only tools
+# used to export .onnx (see requirements-dev.txt + scripts/export_model.py).
+# Keeping them out is what holds the runtime image near ~500MB instead of ~4-6GB.
+# If you ever find torch in the runtime image, something re-introduced it —
+# check with: pip list | grep -i torch
+# ---------------------------------------------------------------------------
+
+# ---- Web framework ----
+fastapi>=0.115,<0.120
+uvicorn[standard]>=0.32,<0.36
+python-multipart>=0.0.18        # required by FastAPI for multipart file uploads
+pydantic>=2.9,<3
+pydantic-settings>=2.6,<3
+
+# ---- Inference ----
+onnxruntime>=1.20,<2            # CPU execution provider only; see ADR-0001
+opencv-python-headless>=4.10,<5 # headless: no GUI libs, smaller image
+numpy>=2.0,<3
+pillow>=11.0,<12
+
+# ---- Persistence ----
+sqlalchemy[asyncio]>=2.0.36,<3
+asyncpg>=0.30,<0.31
+alembic>=1.14,<2
+
+# ---- Cache / queue ----
+redis>=5.2,<7
+celery>=5.4,<6
+
+# ---- Observability ----
+structlog>=24.4,<26
+prometheus-client>=0.21,<1

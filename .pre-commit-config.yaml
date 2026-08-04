@@ -1,0 +1,46 @@
+# Install once:  pre-commit install
+# Run manually:  pre-commit run --all-files
+#
+# Hooks are intentionally fast (<2s). Tests are NOT run here -- a slow pre-commit
+# hook is a hook people bypass with --no-verify. Tests run in CI.
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-toml
+      - id: check-json
+      - id: check-merge-conflict
+      - id: check-case-conflict          # matters: Windows dev, Linux containers
+      - id: mixed-line-ending
+        args: [--fix=lf]
+      - id: check-added-large-files
+        # Model weights are ~12MB and must never be committed; this is the
+        # mechanical backstop behind the .gitignore rule.
+        args: [--maxkb=1000]
+      - id: detect-private-key
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.16.1
+    hooks:
+      - id: ruff
+        args: [--fix]
+        files: ^backend/
+      - id: ruff-format
+        files: ^backend/
+
+  - repo: https://github.com/pre-commit/mirrors-mypy
+    rev: v1.20.0
+    hooks:
+      - id: mypy
+        files: ^backend/app/
+        args: [--config-file=backend/pyproject.toml]
+        # mypy in pre-commit runs in its own isolated env and cannot see the
+        # project venv, so third-party stubs must be declared explicitly here.
+        additional_dependencies:
+          - numpy>=2.0
+          - pydantic>=2.9
+          - types-redis
