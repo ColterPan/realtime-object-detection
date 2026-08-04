@@ -124,14 +124,50 @@ cd backend
 python -m venv .venv
 .venv/Scripts/activate          # Windows;  source .venv/bin/activate on Unix
 
-pip install -r requirements-dev.txt   # includes ultralytics + torch (dev only)
-python scripts/export_model.py        # downloads yolov8n.pt, exports models/yolov8n.onnx
-
+pip install -r requirements-dev.txt   # ~600 MB, no torch
 pytest tests/unit -q                  # 70 tests
 python scripts/benchmark.py --image tests/fixtures/golden/bus.jpg
 ```
 
-Runtime-only install (no torch, for containers): `pip install -r requirements.txt`.
+### Dependency layout
+
+Three files, split by what each job actually needs:
+
+| File | Size | Contents |
+|---|---|---|
+| `requirements.txt` | ~350 MB | Runtime only. **Must never contain torch** — verify with `pip list \| grep -i torch` |
+| `requirements-dev.txt` | ~600 MB | Runtime + pytest, ruff, mypy, locust. Enough for all development and CI |
+| `requirements-export.txt` | ~2 GB | Adds `ultralytics`/torch. Needed **only** to regenerate `models/*.onnx` |
+
+Model weights are not committed. To generate them:
+
+```bash
+pip install -r requirements-export.txt
+python scripts/export_model.py
+```
+
+You only ever need this once — the resulting `.onnx` is what both the backend
+and the browser consume thereafter.
+
+### A note on where the virtualenv lives
+
+This project sits inside a OneDrive-synced folder. A Python venv is ~1.4 GB
+across ~47,000 files, and syncing that causes locked-file failures mid-install,
+corrupted environments, and quota exhaustion.
+
+`backend/.venv` is therefore a **directory junction** pointing to
+`C:\dev\venvs\object-detection`. OneDrive does not follow junctions, so the
+environment is invisible to sync while still appearing exactly where every tool
+expects it. Nothing about the normal workflow changes.
+
+Recreate it if it is ever lost:
+
+```powershell
+New-Item -ItemType Junction -Path backend\.venv -Target C:\dev\venvs\object-detection
+```
+
+If VS Code reports packages as missing, its interpreter selection is stale:
+**Ctrl+Shift+P → Python: Select Interpreter →** `backend\.venv\Scripts\python.exe`.
 
 ### Configuration
 

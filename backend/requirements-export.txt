@@ -1,0 +1,22 @@
+# ---------------------------------------------------------------------------
+# MODEL EXPORT ONLY — install on demand, not as part of normal development.
+#
+# `ultralytics` pulls torch: ~1.4 GB installed, ~47,000 files. It is needed for
+# exactly one operation — converting yolov8*.pt to .onnx — which is run once and
+# whose output (models/*.onnx) is then reused indefinitely.
+#
+# It is split out of requirements-dev.txt so that:
+#   * CI installs ~600 MB instead of ~2 GB and runs several times faster
+#   * a dev environment does not carry a GPU deep-learning framework it never imports
+#   * recreating a venv inside a cloud-synced folder does not sync 47k files
+#
+# Usage (only when regenerating weights):
+#     pip install -r requirements-export.txt
+#     python scripts/export_model.py
+#
+# LICENSING: the weights this produces are AGPL-3.0. See README.
+# ---------------------------------------------------------------------------
+
+-r requirements.txt
+
+ultralytics>=8.3,<9

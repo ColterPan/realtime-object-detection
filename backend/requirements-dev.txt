@@ -1,15 +1,15 @@
 # ---------------------------------------------------------------------------
 # DEV/CI dependencies. Never installed into the runtime image.
 #
-# `ultralytics` lives here and ONLY here. It exists to export .onnx weights
-# once (scripts/export_model.py); no application code may import it. It drags
-# in torch (~2.5GB), which is exactly why it is quarantined to this file.
+# Deliberately does NOT include ultralytics/torch. Model export is a one-off
+# operation whose output is committed as an artifact, so making every developer
+# and every CI run install a 1.4 GB deep-learning framework to run pytest is
+# waste. See requirements-export.txt for that.
+#
+# Install size: ~600 MB. With torch it would be ~2 GB.
 # ---------------------------------------------------------------------------
 
 -r requirements.txt
-
-# ---- Model export (pulls torch — dev machines/CI only) ----
-ultralytics>=8.3,<9
 
 # ---- Testing ----
 pytest>=8.3,<9
