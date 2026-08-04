@@ -82,17 +82,16 @@ disallow_untyped_defs = false
 testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "auto"
-addopts = [
-    "--strict-markers",
-    "--strict-config",
-    "-ra",
-]
 markers = [
     "unit: pure functions, no I/O (fast)",
     "integration: needs Postgres/Redis",
+    "load: needs a running server; run manually, never in CI",
     "slow: excluded from the default run",
     "parity: cross-checks Python against the TypeScript pipeline",
 ]
+# Load tests need a live server with a tuned acquire timeout, so they are
+# excluded from the default run rather than failing for everyone by default.
+addopts = ["--strict-markers", "--strict-config", "-ra", "-m", "not load"]
 
 [tool.coverage.run]
 source = ["app"]

@@ -101,3 +101,49 @@ hardware, not the software.
 Phase 2's webcam path sidesteps this entirely by running inference in the
 browser, so live video never consumes a server inference slot. See ADR-0001 and
 the README.
+
+## Amendment (Phase 1) — decoding must sit behind the gate
+
+The first implementation decoded the uploaded image in the route handler, then
+called the service. Load testing showed rejections costing *more* than accepted
+work (1000 ms vs 906 ms), which is backwards.
+
+Two defects, both invisible without a real concurrent test:
+
+1. **Decode ran before admission control**, so the server paid full JPEG decode
+   cost for every request it was about to reject.
+2. **Decode ran on the event loop.** `cv2.imdecode` is CPU-bound. Only inference
+   had been moved to the thread pool, so decoding still blocked every other
+   request — the exact failure this ADR was written to prevent, reintroduced one
+   layer up.
+
+Validation is now split by cost:
+
+* `validate_image_header` — magic bytes and declared dimensions, microseconds,
+  no pixels decoded. Runs **before** admission, so malformed uploads are
+  rejected without consuming a slot.
+* `decode_pixels` + inference — both run **inside** the slot, in the thread pool,
+  via `DetectionService.detect_encoded`.
+
+Measured effect at 30 concurrent, capacity 2:
+
+| | accepted median | rejected median |
+|---|---:|---:|
+| Before | 906 ms | 1000 ms |
+| After | 562 ms | 687 ms |
+
+Both improved ~35%, confirming the event loop had been blocked.
+
+**How this is verified.** Two earlier attempts at an assertion were wrong:
+
+* Comparing rejected against accepted latency proves nothing — rejections are
+  dominated by the fixed acquire timeout, accepted requests by real work.
+* Comparing a large file against a small file conflates upload transfer,
+  hashing, and decode. That version reported a 4.9x difference that was almost
+  entirely upload cost.
+
+The controlled test holds **bytes** roughly constant (385 KB vs 88 KB) while
+varying **pixels** by 133x (12.0 MP vs 0.09 MP), since only decode tracks pixel
+count. Result: **656 ms vs 656 ms — 1.00x.** Rejection cost is flat across a
+133x decode-work difference, which is what proves no decode occurs before
+admission. See `tests/load/test_backpressure.py`.

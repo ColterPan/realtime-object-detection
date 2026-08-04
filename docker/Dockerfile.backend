@@ -1,0 +1,73 @@
+# Multi-stage build for the detection API.
+#
+# Installs requirements.txt only -- NOT requirements-dev.txt and NOT
+# requirements-export.txt. That is the whole reason this image is ~500MB rather
+# than ~4-6GB: torch never enters it. See docs/adr/0001-onnx-runtime-cpu.md.
+#
+# Build from the backend/ directory:
+#     docker build -f ../docker/Dockerfile.backend -t detection-api .
+
+# ---------------------------------------------------------------------------
+# Stage 1: build wheels into a virtualenv
+# ---------------------------------------------------------------------------
+FROM python:3.12-slim AS builder
+
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+# build-essential is needed to compile any package without a manylinux wheel.
+# It stays in this stage and never reaches the runtime image.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+# Copied alone so this layer is cached until dependencies actually change.
+# Copying source first would invalidate the install on every code edit.
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# ---------------------------------------------------------------------------
+# Stage 2: runtime
+# ---------------------------------------------------------------------------
+FROM python:3.12-slim AS runtime
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PATH="/opt/venv/bin:$PATH"
+
+# libgomp1  -> OpenMP, required by onnxruntime
+# libglib2.0-0 -> required by opencv even in headless builds
+# No libGL: opencv-python-headless exists precisely to avoid it.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libgomp1 \
+        libglib2.0-0 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Non-root. A container that decodes untrusted image data should not be able to
+# write to its own filesystem as root.
+RUN groupadd --system --gid 1001 appuser \
+    && useradd --system --uid 1001 --gid appuser --create-home appuser
+
+COPY --from=builder /opt/venv /opt/venv
+
+WORKDIR /app
+COPY --chown=appuser:appuser . .
+
+# Writable data dir; models are bind-mounted read-only by compose.
+RUN mkdir -p /app/data/uploads /app/data/results \
+    && chown -R appuser:appuser /app/data
+
+USER appuser
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=15s --timeout=10s --start-period=40s --retries=3 \
+    CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/api/v1/health/live', timeout=5).status==200 else 1)"
+
+# Single worker deliberately. The process already saturates all cores via ORT's
+# intra-op thread pool, so extra uvicorn workers would multiply memory and
+# contend for the same CPUs. Scale by adding containers, not workers.
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

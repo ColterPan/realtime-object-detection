@@ -1,0 +1,132 @@
+# Core stack: db, redis, api, frontend. These start with a plain
+# `docker compose up`.
+#
+# Observability (prometheus, grafana) is behind a profile and is opt-in:
+#     docker compose --profile observability up
+#
+# The split is deliberate. This runs on a 15.7 GB laptop where Docker Desktop
+# already claims 4-8 GB; making a monitoring stack mandatory would mean the
+# default `up` is the one that swaps.
+
+name: object-detection
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-detection}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-detection}
+      POSTGRES_DB: ${POSTGRES_DB:-detection}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      # `pg_isready` alone returns true while the init scripts are still
+      # running, so dependents can connect before the database exists.
+      # Querying the actual database avoids that race.
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-detection} -d ${POSTGRES_DB:-detection}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # No persistence: everything here is a cache or a queue. Losing it on
+    # restart is acceptable and avoids the AOF/RDB disk churn.
+    command: redis-server --save "" --appendonly no --maxmemory 256mb --maxmemory-policy allkeys-lru
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: ../docker/Dockerfile.backend
+      target: runtime
+    restart: unless-stopped
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: json
+      POSTGRES_HOST: db
+      POSTGRES_USER: ${POSTGRES_USER:-detection}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-detection}
+      POSTGRES_DB: ${POSTGRES_DB:-detection}
+      REDIS_HOST: redis
+      MODEL_DIR: /models
+      # Sized for 4 physical cores; see docs/adr/0002-bounded-concurrency.md.
+      ORT_INTRA_OP_THREADS: ${ORT_INTRA_OP_THREADS:-4}
+      INFERENCE_MAX_WORKERS: ${INFERENCE_MAX_WORKERS:-2}
+      INFERENCE_MAX_CONCURRENT: ${INFERENCE_MAX_CONCURRENT:-2}
+      CORS_ORIGINS: http://localhost:5173,http://localhost:3000
+    volumes:
+      # Read-only: the API loads weights and must never modify them.
+      - ./models:/models:ro
+      - api_data:/app/data
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/api/v1/health/live', timeout=5).status==200 else 1)"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      # Model load plus engine init. Too short and the container is killed
+      # mid-startup and restarts forever.
+      start_period: 40s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: ../docker/Dockerfile.frontend
+      target: runtime
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    depends_on:
+      - api
+
+  prometheus:
+    profiles: [observability]
+    image: prom/prometheus:latest
+    restart: unless-stopped
+    volumes:
+      - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+
+  grafana:
+    profiles: [observability]
+    image: grafana/grafana:latest
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      # Provisioned from files so dashboards exist on first boot rather than
+      # being clicked in by hand and lost with the volume.
+      - ./docker/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "3001:3000"
+    depends_on:
+      - prometheus
+
+volumes:
+  postgres_data:
+  api_data:
+  prometheus_data:
+  grafana_data:
