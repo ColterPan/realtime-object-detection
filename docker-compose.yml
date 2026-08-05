@@ -97,6 +97,11 @@ services:
     # below 1024 require privileges.
     ports:
       - "3000:8080"
+    volumes:
+      # The same .onnx the API loads, served to the browser for in-browser
+      # inference. Mounted rather than baked in so one file feeds both runtimes
+      # and they cannot drift apart.
+      - ./models:/usr/share/nginx/models:ro
     depends_on:
       - api
 

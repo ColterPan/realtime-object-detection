@@ -64,8 +64,13 @@ USER appuser
 
 EXPOSE 8000
 
+# 127.0.0.1 rather than localhost: uvicorn --host 0.0.0.0 binds IPv4 only, while
+# `localhost` resolves to ::1 first inside the container. Python's urllib happens
+# to fall back to IPv4, so this works either way -- but relying on that fallback
+# is how the frontend container ended up failing its healthcheck 141 times in a
+# row while serving traffic normally.
 HEALTHCHECK --interval=15s --timeout=10s --start-period=40s --retries=3 \
-    CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/api/v1/health/live', timeout=5).status==200 else 1)"
+    CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/live', timeout=5).status==200 else 1)"
 
 # Single worker deliberately. The process already saturates all cores via ORT's
 # intra-op thread pool, so extra uvicorn workers would multiply memory and

@@ -34,7 +34,10 @@ USER nginx
 
 EXPOSE 8080
 
+# 127.0.0.1, not localhost: inside the container `localhost` resolves to ::1
+# first, so using the hostname makes this depend on the IPv6 listener existing.
+# Being explicit keeps the check working regardless of the bind configuration.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-    CMD wget --quiet --tries=1 --spider http://localhost:8080/ || exit 1
+    CMD wget --quiet --tries=1 --spider http://127.0.0.1:8080/ || exit 1
 
 CMD ["nginx", "-g", "daemon off;"]

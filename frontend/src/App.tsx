@@ -2,10 +2,14 @@ import { useCallback, useEffect, useState } from 'react';
 import { DetectionCanvas } from './components/DetectionCanvas';
 import { DetectionResults } from './components/DetectionResults';
 import { ImageUploader } from './components/ImageUploader';
+import { WebcamDetector } from './components/WebcamDetector';
 import { ApiError, detectImage, fetchHealth } from './services/api';
 import type { HealthResponse, ImageDetectionResponse } from './types/detection';
 
+type Mode = 'upload' | 'webcam';
+
 export default function App() {
+  const [mode, setMode] = useState<Mode>('upload');
   const [file, setFile] = useState<File | null>(null);
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [result, setResult] = useState<ImageDetectionResponse | null>(null);
@@ -72,9 +76,34 @@ export default function App() {
         <HealthBadge health={health} />
       </header>
 
+      <nav className="tabs" role="tablist" aria-label="Detection mode">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'upload'}
+          className={`tab${mode === 'upload' ? ' tab--active' : ''}`}
+          onClick={() => setMode('upload')}
+        >
+          Upload image
+          <span className="tab__hint">server inference</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'webcam'}
+          className={`tab${mode === 'webcam' ? ' tab--active' : ''}`}
+          onClick={() => setMode('webcam')}
+        >
+          Live webcam
+          <span className="tab__hint">runs in your browser</span>
+        </button>
+      </nav>
+
       <main className="layout">
         <section className="panel">
-          <ImageUploader onFileSelected={handleFileSelected} disabled={isDetecting} />
+          {mode === 'upload' && (
+            <ImageUploader onFileSelected={handleFileSelected} disabled={isDetecting} />
+          )}
 
           <div className="control">
             <label htmlFor="confidence">
@@ -107,19 +136,32 @@ export default function App() {
             Show labels on boxes
           </label>
 
-          {error && <ErrorPanel error={error} />}
+          {mode === 'upload' && error && <ErrorPanel error={error} />}
 
-          {result && (
+          {mode === 'upload' && result && (
             <DetectionResults
               result={result}
               highlightIndex={highlightIndex}
               onHighlightChange={setHighlightIndex}
             />
           )}
+
+          {mode === 'webcam' && (
+            <p className="mode-note">
+              The same <code>yolov8n.onnx</code> the server uses, executed here via
+              onnxruntime-web. Frames never leave your device, and the server&rsquo;s
+              inference capacity is untouched no matter how many people are watching.
+            </p>
+          )}
         </section>
 
         <section className="panel panel--canvas">
-          {imageUrl && result ? (
+          {mode === 'webcam' ? (
+            <WebcamDetector
+              confidenceThreshold={confidence}
+              showLabels={showLabels}
+            />
+          ) : imageUrl && result ? (
             <DetectionCanvas
               imageUrl={imageUrl}
               imageWidth={result.image_width}
