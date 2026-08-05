@@ -12,7 +12,29 @@
  * parity test in tests/parity.test.ts verifies.
  */
 
-import * as ort from 'onnxruntime-web';
+// 'onnxruntime-web/wasm', not the default 'onnxruntime-web'. The default entry
+// is the WebGPU-capable "jsep" build, which loads a 25.6MB .wasm and refuses to
+// start without ort-wasm-simd-threaded.jsep.mjs. Only the WASM execution
+// provider is used here, so the wasm-only build is both correct and half the
+// download at 12.9MB. Getting this wrong surfaces as ORT's famously unhelpful
+// "no available backend found".
+import * as ort from 'onnxruntime-web/wasm';
+
+// Resolved from node_modules by Vite, which emits them as hashed assets and
+// hands back the URL. This works identically in dev and in the production
+// build.
+//
+// The obvious alternative -- copying the files into public/ and pointing
+// wasmPaths at a fixed prefix -- does NOT work: Vite refuses to let source code
+// import anything from public/ ("should not be imported from source code"), and
+// ORT loads its .mjs via dynamic import. The failure surfaces as ORT's
+// "no available backend found", which sounds like a config problem rather than
+// a missing file.
+// Specifiers come from the package's `exports` map, which publishes these at
+// the package root -- NOT under dist/, despite that being where they live on
+// disk. Using the on-disk path fails with "Missing specifier in package".
+import ortWasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
+import ortMjsUrl from 'onnxruntime-web/ort-wasm-simd-threaded.mjs?url';
 import { COCO_CLASSES } from './cocoClasses';
 import { postprocess, type Detection } from './postprocessing';
 import { preprocess, DEFAULT_INPUT_SIZE } from './preprocessing';
@@ -61,8 +83,9 @@ export class BrowserDetector {
     if (this.session) return;
     const started = performance.now();
 
-    // Self-hosted runtime; see scripts/copy-ort-assets.mjs.
-    ort.env.wasm.wasmPaths = '/ort/';
+    // Explicit per-file overrides rather than a prefix, so the bundler's hashed
+    // filenames are used directly.
+    ort.env.wasm.wasmPaths = { wasm: ortWasmUrl, mjs: ortMjsUrl };
 
     // Multi-threading needs SharedArrayBuffer, which needs cross-origin
     // isolation (the COOP/COEP headers nginx sets). When that is missing ORT
@@ -87,9 +110,13 @@ export class BrowserDetector {
         graphOptimizationLevel: 'all',
       });
     } catch (cause) {
+      // Include the underlying message. ORT's failures are already cryptic
+      // ("no available backend found"), and wrapping without the cause turns a
+      // diagnosable error into a dead end.
+      const detail = cause instanceof Error ? cause.message : String(cause);
       throw new Error(
-        `Failed to load the model from ${this.modelUrl}. ` +
-          'Confirm nginx serves /models/ and that /ort/ WASM assets exist.',
+        `Failed to load the model from ${this.modelUrl}: ${detail}. ` +
+          'Check that /models/ and the /ort/ WASM assets are reachable.',
         { cause },
       );
     }

@@ -12,9 +12,6 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "copy:ort": "node scripts/copy-ort-assets.mjs",
-    "predev": "npm run copy:ort",
-    "prebuild": "npm run copy:ort",
     "test:e2e": "playwright test",
     "test:parity": "vitest run tests/parity.test.ts"
   },

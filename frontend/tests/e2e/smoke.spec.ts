@@ -74,3 +74,40 @@ test.describe('detection UI', () => {
     expect(isolated).toBe(true);
   });
 });
+
+test.describe('in-browser webcam inference (production build)', () => {
+  // First run downloads ~13MB of WASM plus the 12MB model.
+  test.setTimeout(180_000);
+
+  test('runs the model on a live camera feed entirely client-side', async ({ page }) => {
+    const consoleErrors: string[] = [];
+    page.on('pageerror', (e) => consoleErrors.push(e.message));
+
+    await page.goto('/');
+    await page.getByRole('tab', { name: /Live webcam/ }).click();
+    await page.getByRole('button', { name: /Start camera/ }).click();
+
+    // The FPS counter only appears once the render loop has completed a frame,
+    // which means the model loaded, WASM initialised, and inference ran --
+    // in the SHIPPED bundle, not the dev server.
+    const stats = page.locator('.webcam__stats');
+    await expect(stats).toBeVisible({ timeout: 120_000 });
+
+    await expect(page.getByRole('button', { name: /Stop camera/ })).toBeVisible();
+
+    // Let a few frames accumulate so the smoothed FPS is meaningful.
+    await page.waitForTimeout(4000);
+    const readout = (await stats.textContent()) ?? '';
+    const fps = Number.parseFloat(readout);
+    expect(fps, `stats read "${readout}"`).toBeGreaterThan(0);
+
+    // Threading depends on cross-origin isolation; anything less means the
+    // COOP/COEP headers regressed and inference is silently several times slower.
+    await expect(stats).toContainText(/thread/);
+
+    await page.getByRole('button', { name: /Stop camera/ }).click();
+    await expect(page.getByRole('button', { name: /Start camera/ })).toBeVisible();
+
+    expect(consoleErrors).toHaveLength(0);
+  });
+});

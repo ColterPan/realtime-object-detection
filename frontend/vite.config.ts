@@ -24,6 +24,14 @@ export default defineConfig({
         target: 'http://localhost:8000',
         changeOrigin: true,
       },
+      // The .onnx is served by the nginx container from the shared ./models
+      // mount. Proxying rather than copying keeps ONE model file feeding both
+      // the Python backend and the browser -- the property the parity test
+      // depends on. A copy in public/ would be 12MB of guaranteed drift.
+      '/models': {
+        target: 'http://localhost:3000',
+        changeOrigin: true,
+      },
     },
   },
   preview: {
@@ -48,5 +56,10 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: ['./tests/setup.ts'],
     css: false,
+    // Playwright specs live under tests/e2e and import @playwright/test, which
+    // is not a vitest runner. Without this exclusion vitest collects them and
+    // reports failed test FILES while every actual test passes -- a confusing
+    // signal that looks like a real failure.
+    exclude: ['**/node_modules/**', '**/dist/**', 'tests/e2e/**'],
   },
 });
