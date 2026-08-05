@@ -20,10 +20,12 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import detection, health, history, video
+from app.api.routes import detection, health, history, metrics, video
 from app.core.config import Settings, get_settings
 from app.core.logging_config import configure_logging, get_logger
 from app.middleware.error_handler import register_exception_handlers
+from app.core.metrics import model_load_duration_seconds
+from app.middleware.metrics_middleware import MetricsMiddleware
 from app.middleware.rate_limiter import RateLimitMiddleware
 from app.middleware.request_context import RequestContextMiddleware
 from app.ml.detector import OnnxYoloDetector
@@ -77,6 +79,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             classes=len(detector.class_names),
             load_time_ms=round(detector.load_time_ms, 1),
         )
+        model_load_duration_seconds.labels(detector.name).set(
+            detector.load_time_ms / 1000.0
+        )
     except Exception:
         # Degraded, not dead: /health explains the problem.
         logger.exception(
@@ -129,6 +134,8 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
         expose_headers=["X-Request-ID", "X-Process-Time-Ms", "Retry-After"],
     )
+    if settings.metrics_enabled:
+        app.add_middleware(MetricsMiddleware)
     if settings.rate_limit_enabled:
         app.add_middleware(
             RateLimitMiddleware,
@@ -145,6 +152,10 @@ def create_app() -> FastAPI:
     app.include_router(detection.router, prefix=settings.api_v1_prefix)
     app.include_router(video.router, prefix=settings.api_v1_prefix)
     app.include_router(history.router, prefix=settings.api_v1_prefix)
+    # Unprefixed: /metrics is the conventional scrape path, and Prometheus
+    # scrape configs everywhere assume it.
+    if settings.metrics_enabled:
+        app.include_router(metrics.router)
 
     return app
 

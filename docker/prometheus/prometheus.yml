@@ -1,0 +1,25 @@
+# Scrape config for the detection stack.
+#
+# 15s interval: the inference p95 is ~125ms, so anything finer just adds
+# storage for no extra resolution on the thing being watched.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    stack: object-detection
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  - job_name: detection-api
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["api:8000"]
+        labels:
+          service: api
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

@@ -1,77 +1,76 @@
 # Real-Time Object Detection System
 
-Production-grade object detection over images, video files, and live webcam.
-FastAPI + ONNX Runtime backend, React/TypeScript frontend, PostgreSQL persistence,
-Celery video pipeline, Prometheus metrics — all runnable with `docker compose up`.
-
-> **Status: Phase 1 complete.** `docker compose up` gives a working stack:
-> upload an image in the browser, see boxes drawn on it, and find the result in
-> Postgres. Webcam and video land in Phase 2. See [Roadmap](#roadmap).
+Object detection over images, video, and live webcam. FastAPI + ONNX Runtime
+backend, React/TypeScript frontend, PostgreSQL persistence, Celery video
+pipeline, Prometheus + Grafana observability — the whole stack comes up with one
+command.
 
 ```bash
-docker compose up -d      # then open http://localhost:3000
+docker compose up -d                          # core stack
+docker compose --profile observability up -d  # + Prometheus & Grafana
 ```
+
+| | |
+|---|---|
+| **App** | http://localhost:3000 |
+| **API docs** (interactive) | http://localhost:3000/docs |
+| **Grafana** (`admin` / `admin`) | http://localhost:3001 → Detection → Object Detection |
+| **Prometheus** | http://localhost:9090 |
+
+Two ways to detect: **upload an image** (server-side inference, persisted to
+Postgres) or **live webcam** (runs entirely in your browser — no frames are
+uploaded, and the server's capacity is untouched no matter how many people are
+watching).
 
 ---
 
 ## Measured performance
 
-Every number below was measured on the development machine by
-[`backend/scripts/benchmark.py`](backend/scripts/benchmark.py). None are vendor
-claims or estimates. Reproduce with:
+Every number here was measured by
+[`backend/scripts/benchmark.py`](backend/scripts/benchmark.py) on the
+development machine. None are vendor claims.
 
-```bash
-python scripts/benchmark.py --image tests/fixtures/golden/bus.jpg \
-    --iterations 100 --warmup 15 --duration-mode 45
-```
+**Hardware:** Intel i7-1165G7 (4 cores / 8 threads, 15 W), 15.7 GB RAM, Windows
+11, **CPU only**. **Model:** yolov8n @ 640px, ONNX opset 12.
 
-**Hardware:** Intel i7-1165G7 (4 physical / 8 logical cores, 15 W), 15.7 GB RAM,
-Windows 11, CPU-only.
-**Model:** yolov8n @ 640px, ONNX opset 12, 4 intra-op threads.
-**Input:** 810×1080 photograph, 5 objects detected.
-
-| Stage | p50 | p90 | p95 | p99 |
-|---|---:|---:|---:|---:|
-| Preprocess | 8.2 ms | 12.4 ms | 14.5 ms | 18.1 ms |
-| **Inference** | **68.9 ms** | **100.3 ms** | **113.5 ms** | **134.7 ms** |
-| Postprocess | 2.5 ms | 4.8 ms | 5.2 ms | 14.1 ms |
-| **Total** | **81.1 ms** | **114.2 ms** | **125.2 ms** | **163.5 ms** |
+| Stage | p50 | p95 | p99 |
+|---|---:|---:|---:|
+| Preprocess | 8.2 ms | 14.5 ms | 18.1 ms |
+| **Inference** | **68.9 ms** | **113.5 ms** | **134.7 ms** |
+| Postprocess | 2.5 ms | 5.2 ms | 14.1 ms |
+| **Total** | **81.1 ms** | **125.2 ms** | **163.5 ms** |
 
 | | |
 |---|---|
-| Single-stream throughput | **12.0 FPS** |
-| Sustained (45 s continuous) | 11.5 FPS — only **+3.3 %** drift, i.e. negligible thermal throttling |
+| Throughput (single stream) | **12.0 FPS** |
+| Sustained, 45 s continuous | 11.5 FPS — only **+3.3 %** thermal drift |
 | Process RSS | **135 MB** |
-| Model load time | 53 ms |
-| Model size | 12.3 MB |
+| Model load / size | 53 ms / 12.3 MB |
+| In-browser inference (Chromium, WASM, 4 threads) | **238 ms**, model load 723 ms |
+| Runtime image | API 784 MB, frontend 75 MB |
 
-### Verdict against the target
+**Target was p95 < 200 ms. Measured 125.2 ms — met with 37 % headroom.**
 
-The target was **p95 < 200 ms** (stretch) / **< 500 ms** (ceiling) per frame on CPU.
+Two predictions made before measuring were wrong, and are corrected here rather
+than quietly dropped:
 
-**Measured p95 = 125.2 ms — the stretch target is met with 37 % headroom.**
-No SLO rewrite required. The performance budget in
-[`.env.example`](.env.example) is sized against these numbers.
-
-Two predictions made before measuring turned out to be wrong, both in the
-project's favour, and are corrected here rather than quietly dropped:
-
-- **Memory.** The design doc argued a `<100 MB` footprint was unreachable and
-  budgeted 600 MB. Actual is **135 MB** for the inference process. The original
-  spec's instinct was closer to right than the pushback against it. The budget is
-  revised to 400 MB for the full API process (which additionally loads SQLAlchemy,
-  asyncpg, and Celery) and will be re-measured in Phase 1.
+- **Memory.** I argued a `<100 MB` footprint was unreachable and budgeted
+  600 MB. Actual is **135 MB**. The original spec's instinct was closer to right
+  than my pushback against it.
 - **Thermal throttling.** Flagged as a risk for a 15 W laptop part. Measured at
-  **+3.3 %** over 45 seconds of continuous inference — real but immaterial.
+  **+3.3 %** over 45 s of continuous inference — real, but immaterial.
 
-### Why this justifies in-browser webcam inference
+### Browser vs server, on the same image
 
-12 FPS is the server's total capacity for **one** webcam stream. A second
-concurrent viewer roughly halves it. Running the same `.onnx` client-side via
-`onnxruntime-web` moves that cost to the viewer's own CPU, so webcam detection
-scales to unlimited concurrent users at zero server cost. The server is reserved
-for uploads, batch video, and history. See
-[ADR-0002](docs/adr/0002-bounded-concurrency.md).
+The browser runs the *same* `.onnx` file the server does:
+
+| | person | person | person | bus | person |
+|---|---:|---:|---:|---:|---:|
+| Server (native ORT) | 0.8902 | 0.8833 | 0.8784 | 0.8434 | 0.4363 |
+| Browser (WASM) | 0.8909 | 0.8840 | 0.8783 | 0.8406 | 0.4313 |
+
+Sub-0.005 drift, entirely from canvas resampling vs `cv2.resize`. This is
+verified continuously by a [parity test](frontend/tests/parity.test.ts).
 
 ---
 
@@ -80,57 +79,94 @@ for uploads, batch video, and history. See
 ```
                        ┌────────────────────────────┐
   webcam ──────────────▶  Browser (onnxruntime-web) │  in-browser inference
-                       │  same yolov8n.onnx         │  ~0 ms network, 0 server cost
+                       │  same yolov8n.onnx         │  0 server cost, 0 upload
                        └────────────┬───────────────┘
-                                    │ REST (uploads, history, stats)
+                                    │ REST
                        ┌────────────▼───────────────┐
-  image / video ───────▶  FastAPI                   │
-                       │  ├─ semaphore (admission)  │  503 + Retry-After when full
+  image ───────────────▶  nginx  ──▶  FastAPI       │
+  video                │  ├─ semaphore (admission)  │  503 + Retry-After when full
+                       │  ├─ Redis cache (SHA-256)  │
                        │  └─ ThreadPool → ORT       │  shared InferenceSession
                        └──────┬──────────────┬──────┘
                               │              │
                     ┌─────────▼───┐   ┌──────▼──────┐
                     │ PostgreSQL  │   │    Redis    │
-                    │ detections  │   │ cache/queue │
+                    │ detections  │   │ cache+queue │
                     └─────────────┘   └──────┬──────┘
                                              │
                                       ┌──────▼──────┐
-                                      │Celery worker│  async video processing
+                                      │Celery worker│  async video
                                       └─────────────┘
 ```
 
-**One model artifact, two runtimes.** `yolov8n.onnx` is consumed by both the
-Python backend and the browser. A parity test (Phase 2) asserts both pipelines
-agree on a golden image within an IoU tolerance, which converts the duplicated
+**One model artifact, two runtimes.** `yolov8n.onnx` is bind-mounted into both
+the API and nginx, so the browser and the server literally load the same file.
+The parity test asserts the two pipelines agree — which turns duplicated
 pre/post-processing from a liability into a verified property.
 
 ### Key decisions
 
 | Decision | Rationale |
 |---|---|
-| ONNX Runtime, not PyTorch | Measured **784 MB** runtime image instead of ~4–6 GB with torch. `ultralytics` is a dev-only export tool and is never imported at runtime. [ADR-0001](docs/adr/0001-onnx-runtime-cpu.md) |
-| CPU-only, deliberately | The available GPU is a 2 GB MX350 on a 2022 driver. `onnxruntime.get_available_providers()` reports `CPUExecutionProvider` only. GPU fallback code would be untestable on this hardware. |
-| Bounded concurrency + fast rejection | One inference saturates all 4 cores. Requests are admission-controlled by a semaphore and rejected with 503 rather than queued indefinitely. [ADR-0002](docs/adr/0002-bounded-concurrency.md) |
-| Class-aware NMS | OpenCV's `NMSBoxes` is class-agnostic and would suppress a person standing in front of a bus. Solved by offsetting boxes into per-class coordinate bands. |
-| yolov8n as default | The only variant meeting the latency target on this CPU; yolov8m measures ~3–5× slower. s/m remain selectable. |
+| ONNX Runtime, not PyTorch | 784 MB image instead of ~4–6 GB. `ultralytics` is a dev-only export tool, never imported at runtime. [ADR-0001](docs/adr/0001-onnx-runtime-cpu.md) |
+| CPU-only, deliberately | `get_available_providers()` reports `CPUExecutionProvider` only on this hardware (2 GB MX350, 2022 driver). GPU fallback code would be untestable. |
+| Bounded concurrency, fast rejection | One inference saturates all 4 cores. Requests are admission-controlled by a semaphore and shed with 503 rather than queued indefinitely. [ADR-0002](docs/adr/0002-bounded-concurrency.md) |
+| Webcam runs client-side | Server capacity is ~12 FPS *total*. Moving webcam inference to the viewer's CPU makes it scale to unlimited concurrent users at zero server cost. |
+| Class-aware NMS | OpenCV's `NMSBoxes` is class-agnostic and would delete a person standing in front of a bus. |
+| Content-addressed cache | Key is SHA-256(bytes) + model + thresholds, so cache invalidation cannot exist — different input is simply a different key. |
+| Cache and rate limiter fail **open** | A dead cache must degrade performance, never availability. |
 
 ---
 
-## Quick start
+## API
+
+Full interactive docs at `/docs`. Summary:
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/api/v1/detect/image` | Detect in an image. 503 + `Retry-After` when saturated |
+| `POST` | `/api/v1/detect/video` | Queue a video → 202 + task id |
+| `GET` | `/api/v1/detect/video/{id}/progress` | Poll progress |
+| `GET` | `/api/v1/detect/video/{id}/result` | Fetch the finished analysis |
+| `GET` | `/api/v1/detections` | Paginated, filterable history |
+| `GET` | `/api/v1/detections/{id}` | One detection in full |
+| `DELETE` | `/api/v1/detections/{id}` | Erase (GDPR-style) |
+| `GET` | `/api/v1/statistics` | Aggregates, percentiles, time series |
+| `GET` | `/api/v1/health` · `/health/live` | Deep check · liveness probe |
+| `GET` | `/metrics` | Prometheus scrape |
+
+Every error uses one envelope, with a stable machine-readable code:
+
+```json
+{ "error_code": "CAPACITY_EXCEEDED", "message": "...", "request_id": "3bb7c188..." }
+```
+
+`503 CAPACITY_EXCEEDED` is **backpressure working as designed**, not a fault.
+The client should honour `Retry-After`; the bundled frontend already does.
+
+---
+
+## Development
 
 ### Prerequisites
-Python 3.10+, Node 20+, Docker Desktop. Verified on Python 3.12.10 / Node 20.20.2.
+Python 3.12, Node 20, Docker Desktop.
 
 ### Backend
-
 ```bash
 cd backend
-python -m venv .venv
-.venv/Scripts/activate          # Windows;  source .venv/bin/activate on Unix
-
-pip install -r requirements-dev.txt   # ~600 MB, no torch
-pytest tests/unit -q                  # 70 tests
+python -m venv .venv && .venv/Scripts/activate   # source .venv/bin/activate on Unix
+pip install -r requirements-dev.txt              # ~600 MB, no torch
+pytest tests -q
 python scripts/benchmark.py --image tests/fixtures/golden/bus.jpg
+```
+
+### Frontend
+```bash
+cd frontend
+npm install
+npm run dev            # http://localhost:5173, proxies /api and /models
+npx vitest run         # unit + cross-language parity
+npx playwright test    # E2E (needs `docker compose up -d`)
 ```
 
 ### Dependency layout
@@ -139,90 +175,105 @@ Three files, split by what each job actually needs:
 
 | File | Size | Contents |
 |---|---|---|
-| `requirements.txt` | ~350 MB | Runtime only. **Must never contain torch** — verify with `pip list \| grep -i torch` |
-| `requirements-dev.txt` | ~600 MB | Runtime + pytest, ruff, mypy, locust. Enough for all development and CI |
-| `requirements-export.txt` | ~2 GB | Adds `ultralytics`/torch. Needed **only** to regenerate `models/*.onnx` |
+| `requirements.txt` | ~350 MB | Runtime only. **Must never contain torch** |
+| `requirements-dev.txt` | ~600 MB | + pytest, ruff, mypy, locust. All development and CI |
+| `requirements-export.txt` | ~2 GB | + `ultralytics`/torch. Only to regenerate `models/*.onnx` |
 
-Model weights are not committed. To generate them:
+Model weights are not committed. Generate them once:
 
 ```bash
 pip install -r requirements-export.txt
 python scripts/export_model.py
 ```
 
-You only ever need this once — the resulting `.onnx` is what both the backend
-and the browser consume thereafter.
+### A note on the virtualenv
 
-### A note on where the virtualenv lives
-
-This project sits inside a OneDrive-synced folder. A Python venv is ~1.4 GB
-across ~47,000 files, and syncing that causes locked-file failures mid-install,
-corrupted environments, and quota exhaustion.
-
-`backend/.venv` is therefore a **directory junction** pointing to
-`C:\dev\venvs\object-detection`. OneDrive does not follow junctions, so the
-environment is invisible to sync while still appearing exactly where every tool
-expects it. Nothing about the normal workflow changes.
-
-Recreate it if it is ever lost:
+This project lives in a OneDrive-synced folder. A venv is ~1.4 GB across ~47,000
+files, and syncing that causes locked-file failures mid-install and quota
+exhaustion. `backend/.venv` is therefore a **directory junction** to
+`C:\dev\venvs\object-detection`; OneDrive does not follow junctions, so the
+environment is invisible to sync while appearing exactly where tools expect it.
 
 ```powershell
+# recreate if lost
 New-Item -ItemType Junction -Path backend\.venv -Target C:\dev\venvs\object-detection
 ```
 
-If VS Code reports packages as missing, its interpreter selection is stale:
+If VS Code reports packages as missing, its interpreter is stale:
 **Ctrl+Shift+P → Python: Select Interpreter →** `backend\.venv\Scripts\python.exe`.
-
-### Configuration
-
-```bash
-cp .env.example .env
-```
-
-Every variable is validated at startup — the app refuses to boot on a missing or
-malformed value rather than failing on the first request. Never commit `.env`.
 
 ---
 
 ## Testing
 
 ```bash
-pytest tests/unit -q                              # fast, no I/O
-pytest --cov=app --cov-report=term-missing        # coverage
-ruff check . && mypy app                          # lint + types
+cd backend  && pytest tests -q                   # 203 tests
+cd frontend && npx vitest run                    # 33 tests
+cd frontend && npx playwright test               # 9 browser tests
 ```
 
-Current: **186 backend tests (86.2 % coverage), 16 frontend unit tests, 4 browser
-E2E tests.** `app/services/detection_service.py` — the admission-control core —
-is at 100 %.
+**203 backend · 33 frontend · 9 browser E2E.** `detection_service.py` — the
+admission-control core — is at 100 % coverage.
 
-```bash
-pytest tests -q                      # backend: 186 tests
-cd ../frontend && npx vitest run     # frontend: 16 tests
-npx playwright test                  # E2E: needs `docker compose up -d`
-```
+The suite is weighted toward pure functions, golden-file regressions, and
+cross-language parity, because that is where coverage carries information.
+Specific regressions pinned by name:
 
-The suite is weighted toward pure functions and one golden-file regression test,
-because that is where coverage carries information. The golden test runs the real
-model on a reference photograph and asserts against externally verifiable ground
-truth (one bus, four people) rather than against whatever the code last emitted.
+- **Class-agnostic NMS reappearing** — would silently delete the people standing
+  in front of the bus.
+- **A YOLOv5-style objectness multiply reappearing** — would drag confidences
+  from ~0.89 to ~0.79 and look like a bad model.
+- **Boxes left in letterboxed 640×640 space** — the classic coordinate bug.
+- **Python↔TypeScript divergence** — the parity suite feeds the exact tensor
+  Python produced through the TypeScript pipeline and asserts identical classes,
+  confidences to 5 decimals, and boxes to 0.01 px, across 8 letterbox edge cases.
 
-It also pins three specific regressions:
-- Class-agnostic NMS reappearing (would delete the people behind the bus)
-- A YOLOv5-style objectness multiply reappearing (would drag confidences ~0.88 → ~0.7)
-- Boxes left in letterboxed 640×640 space instead of original image coordinates
+### Bugs these tests actually caught
+
+Worth listing, because they are the argument for the tests existing:
+
+| Bug | How it would have presented |
+|---|---|
+| `np.clip(arr[:, [0,2]], out=...)` was a silent no-op — fancy indexing returns a copy | Boxes never clipped to image bounds |
+| `Math.round(-0.1)` is `-0` in JS but `0` in Python | Sub-pixel box drift between browser and server |
+| SQLAlchemy `Row.count` returned the tuple **method**, shadowing a labelled column | Nonsense percentages in `/statistics` |
+| Placeholder-secret guard used `change_me`; the default was `change-me` | The insecure JWT default would have passed the production check |
+| nginx cached the API's IP forever (`proxy_pass` with a literal hostname) | **502 on every deploy** until nginx was manually restarted |
+| nginx served `.mjs` as `application/octet-stream` | Browsers refuse module scripts → ORT dies with "no available backend found" |
+| API's Celery broker defaulted to `localhost` | Every video upload failed with connection refused |
+| Frontend healthcheck used `localhost` (→ `::1`) against an IPv4-only listener | 141 consecutive failures on a container serving traffic fine |
+| Worker healthcheck used exec-form `CMD` with `$HOSTNAME` | Same: unhealthy container, working service |
+
+The last five were only reachable by running the real stack — none would have
+been caught by unit tests.
 
 ---
 
-## Roadmap
+## Observability
 
-| Phase | Scope | Status |
-|---|---|---|
-| **0 — Foundation** | Repo, tooling, ONNX export, inference core, benchmark gate | **Complete** |
-| **1 — MVP** | `/detect/image`, Postgres + Alembic, structlog, React upload UI, Docker Compose | **Complete** |
-| **2 — Webcam + Video** | In-browser inference + parity test, Celery video pipeline, history/stats, export, rate limiting | Planned |
-| **3 — Hardening** | Prometheus + provisioned Grafana, 85 % coverage, load tests, CI, docs | Planned |
-| **4 — Advanced** | JWT auth, WebSocket progress, multi-model registry, batch, E2E | Planned |
+`docker compose --profile observability up -d`, then Grafana at
+http://localhost:3001.
+
+Metrics are deliberately few; each answers a question someone would ask during
+an incident:
+
+| Metric | Question |
+|---|---|
+| `http_requests_total` | Is it up, and serving errors? |
+| `inference_duration_seconds` | Is it slow, and at which stage? |
+| `inference_rejected_total` | Is it shedding load? |
+| `inference_in_flight` / `_capacity` | Is it saturated right now? |
+| `cache_operations_total` | Is the cache doing anything? |
+
+Histogram buckets straddle the **measured** p50/p95 rather than using library
+defaults, which would put nearly every observation in one bucket.
+
+**Not collected:** GPU memory (there is no GPU) and per-class detection counters
+(80 classes × labels is a cardinality trap; that question belongs to
+`/statistics`, backed by Postgres).
+
+Alert rules deliberately **exclude** 503s — those are admission control working
+correctly, and paging on correct behaviour is how alert fatigue starts.
 
 ---
 
@@ -232,13 +283,22 @@ It also pins three specific regressions:
 
 YOLOv8 weights from Ultralytics are AGPL-3.0. **Exporting them to ONNX does not
 change their license.** The AGPL is viral over network use: running a modified
-version as a public service obliges you to publish the source. That is fine for an
-open-source portfolio project, and a genuine problem for closed commercial use.
+version as a public service obliges you to publish the source. Fine for an
+open-source portfolio project; a genuine problem for closed commercial use.
 
 If you need a permissive license, all inference sits behind the `Detector`
 Protocol in [`backend/app/ml/detector.py`](backend/app/ml/detector.py). Swapping
-to an Apache-2.0 model (RT-DETR, YOLOX) means writing one new class implementing
+to an Apache-2.0 model (RT-DETR, YOLOX) means writing one class implementing
 that Protocol — no service-layer changes.
 
-Model weights are **not** committed to this repository. Regenerate them with
-`python scripts/export_model.py`.
+---
+
+## Roadmap
+
+| Phase | Scope | Status |
+|---|---|---|
+| **0 — Foundation** | Repo, tooling, ONNX export, inference core, benchmark gate | **Complete** |
+| **1 — MVP** | `/detect/image`, Postgres + Alembic, structlog, React UI, Compose | **Complete** |
+| **2 — Webcam + Video** | In-browser inference + parity, Celery video, history, stats, cache, rate limiting | **Complete** |
+| **3 — Hardening** | Prometheus + provisioned Grafana, CI, docs | **Complete** |
+| **4 — Advanced** | JWT auth, WebSocket progress, multi-model registry, batch processing | Planned |

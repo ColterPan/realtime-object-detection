@@ -1,0 +1,188 @@
+# CI pipeline.
+#
+# Ordering is deliberate: cheap checks first, so a lint error fails in ~40s
+# instead of after a 10-minute Docker build. Jobs that do not depend on each
+# other run in parallel.
+#
+# Notably, `requirements-dev.txt` does NOT include torch (see
+# requirements-export.txt). CI installs ~600MB instead of ~2GB, which is worth
+# roughly two minutes on every single run.
+
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  # A new push supersedes the old run; no point burning minutes on a commit
+  # nobody is waiting for any more.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+  NODE_VERSION: "20"
+
+jobs:
+  backend-lint:
+    name: Backend lint and types
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+
+      - run: pip install -r backend/requirements-dev.txt
+        working-directory: .
+
+      - name: ruff check
+        run: ruff check .
+        working-directory: backend
+
+      - name: ruff format
+        run: ruff format --check .
+        working-directory: backend
+
+      - name: mypy
+        run: mypy app
+        working-directory: backend
+
+  backend-test:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+
+      - run: pip install -r backend/requirements-dev.txt
+
+      # The model is a build artifact, not a repo file. Exporting it needs
+      # torch, so it is cached aggressively -- the cache key is the exporter
+      # script itself, which is what determines the output.
+      - name: Cache exported model
+        id: model-cache
+        uses: actions/cache@v4
+        with:
+          path: models
+          key: onnx-${{ hashFiles('backend/scripts/export_model.py') }}-yolov8n
+
+      - name: Export model
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        run: |
+          pip install -r requirements-export.txt
+          python scripts/export_model.py
+        working-directory: backend
+
+      - name: pytest
+        run: pytest tests -q --cov=app --cov-report=xml --cov-report=term
+        working-directory: backend
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: backend-coverage
+          path: backend/coverage.xml
+
+  frontend:
+    name: Frontend lint, types and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - run: npm ci
+        working-directory: frontend
+
+      - name: tsc
+        run: npx tsc --noEmit
+        working-directory: frontend
+
+      - name: eslint
+        run: npx eslint .
+        working-directory: frontend
+
+      # Includes the cross-language parity suite, which asserts the TypeScript
+      # pipeline matches Python on a tensor Python produced. That is the check
+      # that keeps the duplicated pre/post-processing honest.
+      - name: vitest
+        run: npx vitest run
+        working-directory: frontend
+
+      - name: build
+        run: npx vite build
+        working-directory: frontend
+
+  docker:
+    name: Docker build and smoke test
+    runs-on: ubuntu-latest
+    # Only after the cheap checks pass. Building two images to discover a typo
+    # is a waste of ten minutes.
+    needs: [backend-lint, frontend]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache exported model
+        id: model-cache
+        uses: actions/cache@v4
+        with:
+          path: models
+          key: onnx-${{ hashFiles('backend/scripts/export_model.py') }}-yolov8n
+
+      - name: Export model
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        run: |
+          pip install -r backend/requirements-export.txt
+          python backend/scripts/export_model.py
+
+      - name: Build images
+        run: docker compose build
+
+      - name: Start the stack
+        run: docker compose up -d
+
+      - name: Wait for health
+        run: |
+          for i in $(seq 1 40); do
+            if docker compose ps --format json | grep -q '"Health":"healthy"'; then
+              if curl -fsS http://localhost:8000/api/v1/health/live > /dev/null; then
+                echo "stack is up after ~$((i*5))s"; exit 0
+              fi
+            fi
+            sleep 5
+          done
+          echo "stack did not become healthy"; docker compose logs --tail=60; exit 1
+
+      - name: Smoke test the real endpoint
+        run: |
+          # Asserts the shipped image actually detects: the reference photo
+          # must yield 5 objects (one bus, four people).
+          COUNT=$(curl -fsS -X POST http://localhost:3000/api/v1/detect/image \
+            -F "image=@backend/tests/fixtures/golden/bus.jpg" \
+            | python -c "import json,sys; print(json.load(sys.stdin)['summary']['total_objects'])")
+          echo "detected $COUNT objects"
+          test "$COUNT" = "5"
+
+      - name: Check metrics endpoint
+        run: curl -fsS http://localhost:8000/metrics | grep -q inference_total
+
+      - name: Dump logs on failure
+        if: failure()
+        run: docker compose logs --tail=100
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

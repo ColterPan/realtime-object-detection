@@ -1,0 +1,11 @@
+# Provisioned from a file so the datasource exists on first boot rather than
+# being clicked in by hand and lost with the volume.
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false

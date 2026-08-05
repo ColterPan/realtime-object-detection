@@ -1,0 +1,54 @@
+# Alert rules.
+#
+# Deliberately few. Every rule here is one someone would act on at 3am; an
+# alert nobody acts on trains people to ignore the ones that matter.
+#
+# Notably ABSENT: an alert on 503s. Those are admission control shedding load
+# by design (ADR-0002). Paging on correct behaviour is how alert fatigue starts.
+# Sustained rejection is covered by the saturation rule instead.
+
+groups:
+  - name: detection-api
+    rules:
+      - alert: APIDown
+        expr: up{job="detection-api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Detection API is not responding to scrapes"
+
+      - alert: HighErrorRate
+        # 5xx only. 4xx is the client's problem and should not page anyone.
+        expr: |
+          sum(rate(http_requests_total{status=~"5.."}[5m]))
+            / sum(rate(http_requests_total[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Over 5% of requests are failing with 5xx"
+
+      - alert: InferenceLatencyHigh
+        # Measured baseline is p95 ~125ms. 500ms sustained means something has
+        # genuinely changed -- a bigger model, CPU contention, or thermal
+        # throttling.
+        expr: |
+          histogram_quantile(0.95,
+            sum(rate(inference_duration_seconds_bucket{stage="inference"}[5m]))
+            by (le)) > 0.5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Inference p95 above 500ms (baseline is ~125ms)"
+
+      - alert: InferenceSaturated
+        # At capacity continuously for 15 minutes is not a burst; it means the
+        # service needs more instances.
+        expr: inference_in_flight >= inference_capacity
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Inference has been at full capacity for 15 minutes"

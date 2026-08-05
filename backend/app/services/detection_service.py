@@ -32,6 +32,7 @@ import numpy as np
 from app.core.config import Settings
 from app.core.logging_config import get_logger
 from app.ml.detector import Detector
+from app.core.metrics import inference_rejected_total, observe_inference
 from app.ml.types import Detection, InferenceResult
 from app.utils.exceptions import CapacityError, InferenceTimeoutError
 
@@ -207,6 +208,7 @@ class DetectionService:
         # Since 3.11 asyncio.TimeoutError IS the builtin TimeoutError.
         except TimeoutError as exc:
             self._rejected_total += 1
+            inference_rejected_total.labels(self._detector.name).inc()
             retry_after = max(1, int(self._settings.inference_acquire_timeout_seconds))
             logger.warning(
                 "inference rejected: at capacity",
@@ -250,6 +252,15 @@ class DetectionService:
         self._completed_total += 1
         outcome = DetectionOutcome.from_inference(
             result, self._detector.name, queue_wait_ms
+        )
+
+        observe_inference(
+            model=outcome.model_name,
+            preprocess_s=outcome.preprocess_ms / 1000.0,
+            inference_s=outcome.inference_ms / 1000.0,
+            postprocess_s=outcome.postprocess_ms / 1000.0,
+            queue_wait_s=outcome.queue_wait_ms / 1000.0,
+            object_count=len(outcome.detections),
         )
 
         logger.info(
