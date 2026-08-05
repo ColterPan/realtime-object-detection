@@ -21,8 +21,11 @@ def build(**overrides: object) -> Settings:
 class TestDerivedValues:
     def test_database_url_is_the_async_dsn(self) -> None:
         settings = build(
-            postgres_user="u", postgres_password="p",
-            postgres_host="db", postgres_port=5433, postgres_db="d",
+            postgres_user="u",
+            postgres_password="p",
+            postgres_host="db",
+            postgres_port=5433,
+            postgres_db="d",
         )
         assert settings.database_url == "postgresql+asyncpg://u:p@db:5433/d"
 
@@ -86,8 +89,10 @@ class TestFieldValidation:
 class TestRuntimeValidation:
     def test_accepts_a_sane_development_config(self, tmp_path) -> None:
         settings = build(
-            upload_dir=tmp_path / "up", result_dir=tmp_path / "res",
-            inference_max_workers=2, inference_max_concurrent=2,
+            upload_dir=tmp_path / "up",
+            result_dir=tmp_path / "res",
+            inference_max_workers=2,
+            inference_max_concurrent=2,
         )
         settings.validate_runtime()
 
@@ -103,15 +108,19 @@ class TestRuntimeValidation:
         timeout cannot see them, so backpressure silently stops working.
         """
         settings = build(
-            upload_dir=tmp_path / "u", result_dir=tmp_path / "r",
-            inference_max_workers=1, inference_max_concurrent=4,
+            upload_dir=tmp_path / "u",
+            result_dir=tmp_path / "r",
+            inference_max_workers=1,
+            inference_max_concurrent=4,
         )
         with pytest.raises(ValueError, match="INFERENCE_MAX_WORKERS"):
             settings.validate_runtime()
 
     def test_production_rejects_a_placeholder_jwt_secret(self, tmp_path) -> None:
         settings = build(
-            app_env="production", upload_dir=tmp_path / "u", result_dir=tmp_path / "r",
+            app_env="production",
+            upload_dir=tmp_path / "u",
+            result_dir=tmp_path / "r",
             postgres_password="a-real-password",
             jwt_secret_key="insecure-development-key-change-me",
         )
@@ -120,8 +129,11 @@ class TestRuntimeValidation:
 
     def test_production_rejects_a_short_jwt_secret(self, tmp_path) -> None:
         settings = build(
-            app_env="production", upload_dir=tmp_path / "u", result_dir=tmp_path / "r",
-            postgres_password="a-real-password", jwt_secret_key="tooshort",
+            app_env="production",
+            upload_dir=tmp_path / "u",
+            result_dir=tmp_path / "r",
+            postgres_password="a-real-password",
+            jwt_secret_key="tooshort",
         )
         with pytest.raises(ValueError, match="32 characters"):
             settings.validate_runtime()
@@ -131,7 +143,9 @@ class TestRuntimeValidation:
         self, tmp_path, password: str
     ) -> None:
         settings = build(
-            app_env="production", upload_dir=tmp_path / "u", result_dir=tmp_path / "r",
+            app_env="production",
+            upload_dir=tmp_path / "u",
+            result_dir=tmp_path / "r",
             postgres_password=password,
             jwt_secret_key="x" * 40,
         )
@@ -140,8 +154,11 @@ class TestRuntimeValidation:
 
     def test_production_accepts_real_secrets(self, tmp_path) -> None:
         settings = build(
-            app_env="production", upload_dir=tmp_path / "u", result_dir=tmp_path / "r",
-            postgres_password="Zx9-correct-horse-battery", jwt_secret_key="k" * 40,
+            app_env="production",
+            upload_dir=tmp_path / "u",
+            result_dir=tmp_path / "r",
+            postgres_password="Zx9-correct-horse-battery",
+            jwt_secret_key="k" * 40,
         )
         settings.validate_runtime()
 

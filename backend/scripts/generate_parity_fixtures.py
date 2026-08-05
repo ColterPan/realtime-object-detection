@@ -36,8 +36,8 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = BACKEND_ROOT.parent
 sys.path.insert(0, str(BACKEND_ROOT))
 
-from app.ml.detector import OnnxYoloDetector  # noqa: E402
-from app.ml.preprocessing import letterbox, preprocess  # noqa: E402
+from app.ml.detector import OnnxYoloDetector
+from app.ml.preprocessing import letterbox, preprocess
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 logger = logging.getLogger("parity")
@@ -52,8 +52,14 @@ IOU = 0.45
 # Source dimensions chosen to cover the awkward cases: wide, tall, square,
 # odd-numbered (which exercises the asymmetric pad split), and tiny.
 LETTERBOX_CASES = [
-    (1920, 1080), (1080, 1920), (640, 640), (810, 1080),
-    (333, 777), (641, 640), (100, 3000), (7, 13),
+    (1920, 1080),
+    (1080, 1920),
+    (640, 640),
+    (810, 1080),
+    (333, 777),
+    (641, 640),
+    (100, 3000),
+    (7, 13),
 ]
 
 
@@ -74,7 +80,7 @@ def main() -> int:
     # Run the raw session directly rather than detector.detect(), because the
     # fixture must be the tensor *before* postprocessing.
     tensor, transform = preprocess(image, size=detector.input_size)
-    raw = detector._session.run(None, {detector._input_name: tensor})[0]  # noqa: SLF001
+    raw = detector._session.run(None, {detector._input_name: tensor})[0]
     logger.info("raw output shape: %s", raw.shape)
 
     # float32 little-endian, C-contiguous -- read back as a Float32Array in JS.

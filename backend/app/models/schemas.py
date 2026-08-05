@@ -173,3 +173,92 @@ class ModelInfo(BaseModel):
 
 # Resolve the forward reference from HealthResponse to InferenceStats.
 HealthResponse.model_rebuild()
+
+
+# ---------------------------------------------------------------------------
+# Video (Phase 2)
+# ---------------------------------------------------------------------------
+
+
+class VideoSubmissionResponse(BaseModel):
+    """202 response for POST /detect/video."""
+
+    task_id: uuid.UUID
+    status: Literal["queued"] = "queued"
+    size_bytes: int
+    skip_frames: int
+    progress_url: str
+    result_url: str
+
+
+class VideoProgressResponse(BaseModel):
+    """Poll response for a running video task."""
+
+    task_id: str
+    # Celery's own state names, passed through rather than remapped: an
+    # operator reading these should be able to correlate them with Celery's
+    # docs and tooling directly.
+    state: str
+    percent: float = Field(ge=0.0, le=100.0)
+    frames_processed: int
+    frames_total: int
+    elapsed_seconds: float
+    estimated_remaining_seconds: float | None = None
+    ready: bool
+    failed: bool
+
+
+# ---------------------------------------------------------------------------
+# History and statistics (Phase 2)
+# ---------------------------------------------------------------------------
+
+
+class DetectionHistoryItem(BaseModel):
+    """One row in the history list. Deliberately lighter than the full result:
+    a history page of 50 items should not ship 50 full detection arrays."""
+
+    id: uuid.UUID
+    request_id: uuid.UUID
+    source_type: str
+    model_name: str
+    objects_detected: int
+    processing_time_ms: int
+    image_width: int | None = None
+    image_height: int | None = None
+    status: str
+    created_at: datetime
+
+
+class PaginatedHistory(BaseModel):
+    total_count: int
+    page: int
+    page_size: int
+    total_pages: int
+    items: list[DetectionHistoryItem]
+
+
+class ClassCount(BaseModel):
+    class_name: str
+    count: int
+    percentage: float
+
+
+class TimeSeriesPoint(BaseModel):
+    timestamp: datetime
+    count: int
+    avg_latency_ms: float
+
+
+class StatisticsResponse(BaseModel):
+    """Aggregate statistics over a time window."""
+
+    total_detections: int
+    total_objects: int
+    unique_classes: int
+    avg_latency_ms: float
+    p95_latency_ms: float
+    success_rate: float
+    top_classes: list[ClassCount]
+    time_series: list[TimeSeriesPoint]
+    window_start: datetime | None = None
+    window_end: datetime | None = None

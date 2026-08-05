@@ -26,7 +26,7 @@ REPO_ROOT = BACKEND_ROOT.parent
 # "...change-me" (hyphen) did not match the marker "change_me" (underscore), so
 # the insecure default passed the production check. A silent hole in exactly the
 # control meant to prevent silent holes.
-INSECURE_JWT_DEFAULT = "insecure-development-key-change-me"  # noqa: S105
+INSECURE_JWT_DEFAULT = "insecure-development-key-change-me"
 INSECURE_DB_PASSWORDS = frozenset({"detection", "postgres", "password", "changeme"})
 
 # Substring markers catch hand-edited variants the exact comparison would miss.
@@ -111,8 +111,16 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173,http://localhost:3000"
 
     # ---- Celery (Phase 2) ----
-    celery_broker_url: str = "redis://localhost:6379/1"
-    celery_result_backend: str = "redis://localhost:6379/2"
+    # Left unset by default and DERIVED from redis_host below. Hardcoding
+    # "redis://localhost:..." here meant the API container pointed its broker at
+    # itself: REDIS_HOST was set correctly for the cache, but Celery kept the
+    # localhost default and every video upload died with connection refused.
+    # Deriving makes one setting (REDIS_HOST) configure every Redis consumer.
+    celery_broker_url_override: str | None = None
+    celery_result_backend_override: str | None = None
+    # Separate logical databases so a cache flush cannot drop queued jobs.
+    celery_broker_db: int = Field(default=1, ge=0, le=15)
+    celery_result_db: int = Field(default=2, ge=0, le=15)
     video_default_skip_frames: int = Field(default=5, ge=1, le=100)
 
     # ---- Observability ----
@@ -180,6 +188,20 @@ class Settings(BaseSettings):
     @property
     def redis_url(self) -> str:
         return f"redis://{self.redis_host}:{self.redis_port}/{self.redis_db}"
+
+    @property
+    def celery_broker_url(self) -> str:
+        """Broker DSN, derived from REDIS_HOST unless explicitly overridden."""
+        if self.celery_broker_url_override:
+            return self.celery_broker_url_override
+        return f"redis://{self.redis_host}:{self.redis_port}/{self.celery_broker_db}"
+
+    @property
+    def celery_result_backend(self) -> str:
+        """Result backend DSN, derived from REDIS_HOST unless overridden."""
+        if self.celery_result_backend_override:
+            return self.celery_result_backend_override
+        return f"redis://{self.redis_host}:{self.redis_port}/{self.celery_result_db}"
 
     @property
     def cors_origin_list(self) -> list[str]:

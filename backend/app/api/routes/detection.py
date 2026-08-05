@@ -6,7 +6,7 @@ import hashlib
 import uuid
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, File, Form, Query, UploadFile, status
+from fastapi import APIRouter, File, Form, Query, Request, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import DetectionServiceDep, SettingsDep
@@ -72,6 +72,7 @@ async def read_upload_within_limit(upload: UploadFile, max_bytes: int) -> bytes:
     },
 )
 async def detect_image(
+    request: Request,
     service: DetectionServiceDep,
     settings: SettingsDep,
     session: db.AsyncSessionDep,
@@ -112,6 +113,35 @@ async def detect_image(
         content_hash=content_hash[:12],
     )
 
+    effective_confidence = (
+        confidence_threshold
+        if confidence_threshold is not None
+        else settings.default_confidence_threshold
+    )
+    effective_iou = (
+        iou_threshold if iou_threshold is not None else settings.default_iou_threshold
+    )
+
+    # Content-addressed cache. Identical bytes at identical thresholds produce
+    # an identical result, so a repeat upload costs nothing and never consumes
+    # an inference slot. Thresholds are part of the key because they change the
+    # output; the model name is, because switching models must not serve the
+    # previous model's answers.
+    cache = getattr(request.app.state, "cache", None)
+    cache_key: str | None = None
+    if cache is not None:
+        cache_key = cache.build_key(
+            content_hash, service.model_name, effective_confidence, effective_iou
+        )
+        cached = await cache.get_result(cache_key)
+        if cached is not None:
+            logger.info("cache hit", content_hash=content_hash[:12])
+            # Fresh request_id: this is a distinct request that happened to be
+            # answerable from cache, and the id must still correlate with logs.
+            cached["request_id"] = str(request_id)
+            cached["cached"] = True
+            return ImageDetectionResponse.model_validate(cached)
+
     # Decode happens inside the admission slot and on the thread pool. Decoding
     # before this point would mean paying full decode cost for requests about to
     # be rejected, and would block the event loop while doing it.
@@ -147,7 +177,7 @@ async def detect_image(
             ),
         )
 
-    return ImageDetectionResponse(
+    response = ImageDetectionResponse(
         request_id=request_id,
         model_name=outcome.model_name,
         image_width=width,
@@ -163,6 +193,13 @@ async def detect_image(
         ),
         created_at=created_at,
     )
+
+    if cache is not None and cache_key is not None:
+        # Written after persistence, so a cached response can never be newer
+        # than the history row it corresponds to.
+        await cache.set_result(cache_key, response.model_dump(mode="json"))
+
+    return response
 
 
 async def _persist(

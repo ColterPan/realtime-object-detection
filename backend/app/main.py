@@ -20,13 +20,15 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import detection, health
+from app.api.routes import detection, health, history, video
 from app.core.config import Settings, get_settings
 from app.core.logging_config import configure_logging, get_logger
 from app.middleware.error_handler import register_exception_handlers
+from app.middleware.rate_limiter import RateLimitMiddleware
 from app.middleware.request_context import RequestContextMiddleware
 from app.ml.detector import OnnxYoloDetector
 from app.models import database as db
+from app.services.cache_service import CacheService
 from app.services.detection_service import DetectionService
 
 logger = get_logger(__name__)
@@ -84,11 +86,18 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     db.init_engine(settings)
 
+    # Optional by design: a dead cache degrades performance, never
+    # availability. connect() logs and continues if Redis is unreachable.
+    cache = CacheService(settings)
+    await cache.connect()
+    app.state.cache = cache
+
     yield
 
     logger.info("shutting down")
     if app.state.detection_service is not None:
         app.state.detection_service.shutdown()
+    await app.state.cache.close()
     await db.dispose_engine()
 
 
@@ -120,12 +129,22 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
         expose_headers=["X-Request-ID", "X-Process-Time-Ms", "Retry-After"],
     )
+    if settings.rate_limit_enabled:
+        app.add_middleware(
+            RateLimitMiddleware,
+            limit=settings.rate_limit_requests,
+            window_seconds=settings.rate_limit_window_seconds,
+        )
+    # Added last so it wraps everything else and can assign a request id
+    # before any other middleware logs or rejects.
     app.add_middleware(RequestContextMiddleware)
 
     register_exception_handlers(app)
 
     app.include_router(health.router, prefix=settings.api_v1_prefix)
     app.include_router(detection.router, prefix=settings.api_v1_prefix)
+    app.include_router(video.router, prefix=settings.api_v1_prefix)
+    app.include_router(history.router, prefix=settings.api_v1_prefix)
 
     return app
 

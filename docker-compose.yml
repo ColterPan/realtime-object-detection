@@ -87,6 +87,48 @@ services:
       # mid-startup and restarts forever.
       start_period: 40s
 
+  worker:
+    build:
+      context: ./backend
+      dockerfile: ../docker/Dockerfile.backend
+      target: runtime
+    restart: unless-stopped
+    # Same image as the API, different entrypoint. One build, two roles -- so
+    # the worker can never be running different code from the API.
+    command: celery -A app.workers.celery_app worker --loglevel=info --concurrency=1
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: json
+      POSTGRES_HOST: db
+      POSTGRES_USER: ${POSTGRES_USER:-detection}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-detection}
+      POSTGRES_DB: ${POSTGRES_DB:-detection}
+      # Celery broker/backend are DERIVED from REDIS_HOST in app.core.config,
+      # so this one variable configures the cache, the broker, and the
+      # result backend. Setting them separately is how the API ended up
+      # pointing its broker at localhost while its cache was correct.
+      REDIS_HOST: redis
+      MODEL_DIR: /models
+      # Fewer threads than the API. Both run on the same 4 cores, and a video
+      # job would otherwise starve interactive image requests.
+      ORT_INTRA_OP_THREADS: ${WORKER_ORT_THREADS:-2}
+    volumes:
+      - ./models:/models:ro
+      # Shared with the API: the API writes the upload, the worker reads it.
+      - api_data:/app/data
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "celery", "-A", "app.workers.celery_app", "inspect", "ping", "-d", "celery@$$HOSTNAME"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
   frontend:
     build:
       context: ./frontend

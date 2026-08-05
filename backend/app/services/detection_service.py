@@ -112,6 +112,15 @@ class DetectionService:
     def capacity(self) -> int:
         return self._settings.inference_max_concurrent
 
+    @property
+    def model_name(self) -> str:
+        """Name of the loaded model.
+
+        Exposed so callers (notably the cache key) never reach into `_detector`
+        directly; the detector stays swappable behind the Protocol.
+        """
+        return self._detector.name
+
     async def detect_encoded(
         self,
         raw_bytes: bytes,
