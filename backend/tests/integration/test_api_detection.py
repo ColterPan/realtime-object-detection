@@ -243,13 +243,31 @@ class TestHealth:
         assert after["inference"]["completed_total"] == 1
         assert after["inference"]["in_flight"] == 0
 
-    async def test_models_endpoint_describes_the_loaded_model(
+    async def test_models_endpoint_lists_selectable_models(
         self, api_client: AsyncClient
     ) -> None:
+        """Lists the registry, not just the loaded model.
+
+        Every entry carries the measured speed figure, because a selector that
+        offers 'Medium' without saying it is 10x slower is not a real choice.
+        """
         body = (await api_client.get("/api/v1/models")).json()
-        assert len(body) == 1
-        assert body[0]["loaded"] is True
-        assert body[0]["input_size"] == 640
+        assert body, "expected at least one selectable model"
+
+        names = {m["name"] for m in body}
+        assert names <= {"yolov8n", "yolov8s", "yolov8m"}
+
+        for model in body:
+            assert model["input_size"] == 640
+            assert model["num_classes"] == 80
+            assert model["display_name"]
+            assert model["relative_speed"], "speed guidance must be present"
+
+    async def test_unknown_model_is_rejected(self, api_client: AsyncClient) -> None:
+        """The name reaches a filesystem path, so it is allowlisted, not sanitised."""
+        response = await post_image(api_client, jpeg_bytes(), model="../../etc/passwd")
+        assert response.status_code == 400
+        assert response.json()["error_code"] == "VALIDATION_FAILED"
 
 
 class TestBackpressureOverHttp:
@@ -267,11 +285,17 @@ class TestBackpressureOverHttp:
         from app.services.detection_service import DetectionService
         from tests.conftest import FakeDetector
 
+        from tests.conftest import StubRegistry
+
         slow = FakeDetector(delay_seconds=0.5)
         app = api_client._transport.app  # type: ignore[attr-defined]
         app.state.detection_service.shutdown()
         app.state.detector = slow
         app.state.detection_service = DetectionService(slow, test_settings)
+        # The route resolves its detector from the REGISTRY, so swapping only
+        # app.state.detector would leave the fast one in play and no saturation
+        # would occur.
+        app.state.model_registry = StubRegistry(slow)
 
         try:
             payload = jpeg_bytes()

@@ -66,6 +66,26 @@ export interface ApiErrorBody {
 export interface DetectionParams {
   confidenceThreshold?: number;
   iouThreshold?: number;
+  model?: string;
+  maxDetections?: number;
+  /** Suppress overlapping boxes across classes, not just within one. */
+  classAgnostic?: boolean;
+  /** Comma-separated COCO class allowlist. */
+  classes?: string;
+}
+
+export interface ModelInfo {
+  name: string;
+  display_name: string;
+  description: string;
+  input_size: number;
+  num_classes: number;
+  loaded: boolean;
+  is_default: boolean;
+  params_millions: number;
+  /** Measured latency and throughput on the reference hardware. */
+  relative_speed: string;
+  quality: string;
 }
 
 export interface ServiceHealth {

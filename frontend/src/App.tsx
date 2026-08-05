@@ -3,8 +3,12 @@ import { DetectionCanvas } from './components/DetectionCanvas';
 import { DetectionResults } from './components/DetectionResults';
 import { ImageUploader } from './components/ImageUploader';
 import { WebcamDetector } from './components/WebcamDetector';
-import { ApiError, detectImage, fetchHealth } from './services/api';
-import type { HealthResponse, ImageDetectionResponse } from './types/detection';
+import { ApiError, detectImage, fetchHealth, fetchModels } from './services/api';
+import type {
+  HealthResponse,
+  ImageDetectionResponse,
+  ModelInfo,
+} from './types/detection';
 
 type Mode = 'upload' | 'webcam';
 
@@ -19,6 +23,9 @@ export default function App() {
   const [showLabels, setShowLabels] = useState(true);
   const [highlightIndex, setHighlightIndex] = useState<number | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [model, setModel] = useState<string>('yolov8n');
+  const [classAgnostic, setClassAgnostic] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -26,6 +33,19 @@ export default function App() {
       .then(setHealth)
       // A failed health check is informational only; it must not break the app.
       .catch(() => setHealth(null));
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchModels(controller.signal)
+      .then((available) => {
+        setModels(available);
+        const preferred = available.find((m) => m.is_default) ?? available[0];
+        if (preferred) setModel(preferred.name);
+      })
+      // A failed model list is informational; the server still has a default.
+      .catch(() => setModels([]));
     return () => controller.abort();
   }, []);
 
@@ -39,12 +59,23 @@ export default function App() {
   }, [file]);
 
   const runDetection = useCallback(
-    async (target: File, threshold: number) => {
+    async (
+      target: File,
+      threshold: number,
+      selectedModel: string,
+      agnostic: boolean,
+    ) => {
       setIsDetecting(true);
       setError(null);
       setHighlightIndex(null);
       try {
-        setResult(await detectImage(target, { confidenceThreshold: threshold }));
+        setResult(
+          await detectImage(target, {
+            confidenceThreshold: threshold,
+            model: selectedModel,
+            classAgnostic: agnostic,
+          }),
+        );
       } catch (caught) {
         setError(caught instanceof Error ? caught : new Error('Detection failed'));
         setResult(null);
@@ -59,9 +90,9 @@ export default function App() {
     (selected: File) => {
       setFile(selected);
       setResult(null);
-      void runDetection(selected, confidence);
+      void runDetection(selected, confidence, model, classAgnostic);
     },
-    [confidence, runDetection],
+    [confidence, model, classAgnostic, runDetection],
   );
 
   return (
@@ -70,7 +101,7 @@ export default function App() {
         <div>
           <h1>Object Detection</h1>
           <p className="header__subtitle">
-            YOLOv8n via ONNX Runtime · CPU inference with bounded concurrency
+            YOLOv8 via ONNX Runtime · 80 COCO classes · CPU inference
           </p>
         </div>
         <HealthBadge health={health} />
@@ -105,6 +136,32 @@ export default function App() {
             <ImageUploader onFileSelected={handleFileSelected} disabled={isDetecting} />
           )}
 
+          {mode === 'upload' && models.length > 1 && (
+            <div className="control">
+              <label htmlFor="model">Model</label>
+              <select
+                id="model"
+                className="select"
+                value={model}
+                disabled={isDetecting}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setModel(next);
+                  if (file) void runDetection(file, confidence, next, classAgnostic);
+                }}
+              >
+                {models.map((m) => (
+                  <option key={m.name} value={m.name}>
+                    {m.display_name} — {m.relative_speed}
+                  </option>
+                ))}
+              </select>
+              <p className="control__hint">
+                {models.find((m) => m.name === model)?.description}
+              </p>
+            </div>
+          )}
+
           <div className="control">
             <label htmlFor="confidence">
               Confidence threshold
@@ -113,7 +170,11 @@ export default function App() {
             <input
               id="confidence"
               type="range"
-              min="0.05"
+              // Floor is 0.10, not 0.05. Below roughly 0.20 YOLO emits mostly
+              // noise -- dozens of 9-15% boxes that are the model saying
+              // "probably nothing, but here's a guess". Allowing 0.05 made the
+              // app look broken when it was faithfully showing garbage.
+              min="0.10"
               max="0.95"
               step="0.05"
               value={confidence}
@@ -122,9 +183,19 @@ export default function App() {
               // Re-run on release rather than on every drag tick: each change is
               // a full inference, and firing one per pixel would saturate the
               // 2-slot admission limit and trigger 503s the user never caused.
-              onMouseUp={() => file && void runDetection(file, confidence)}
-              onTouchEnd={() => file && void runDetection(file, confidence)}
+              onMouseUp={() =>
+                file && void runDetection(file, confidence, model, classAgnostic)
+              }
+              onTouchEnd={() =>
+                file && void runDetection(file, confidence, model, classAgnostic)
+              }
             />
+            {confidence < 0.2 && (
+              <p className="control__warn">
+                Below 0.20 the model returns mostly low-confidence guesses. Expect
+                clutter and wrong labels.
+              </p>
+            )}
           </div>
 
           <label className="checkbox">
@@ -136,6 +207,28 @@ export default function App() {
             Show labels on boxes
           </label>
 
+          {mode === 'upload' && (
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={classAgnostic}
+                disabled={isDetecting}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setClassAgnostic(next);
+                  if (file) void runDetection(file, confidence, model, next);
+                }}
+              />
+              One label per object
+              <span
+                className="checkbox__hint"
+                title="Suppresses overlapping boxes across classes, so an object the model is unsure about gets a single best guess instead of several conflicting ones."
+              >
+                ?
+              </span>
+            </label>
+          )}
+
           {mode === 'upload' && error && <ErrorPanel error={error} />}
 
           {mode === 'upload' && result && (
@@ -144,6 +237,15 @@ export default function App() {
               highlightIndex={highlightIndex}
               onHighlightChange={setHighlightIndex}
             />
+          )}
+
+          {mode === 'upload' && !result && !isDetecting && (
+            <p className="mode-note">
+              The model recognises <strong>80 COCO classes</strong> — people,
+              vehicles, animals, food, common household and office objects.
+              Anything outside that set cannot be labelled correctly: it will be
+              matched to the nearest class it knows, with low confidence.
+            </p>
           )}
 
           {mode === 'webcam' && (

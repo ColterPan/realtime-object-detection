@@ -127,6 +127,10 @@ class DetectionService:
         raw_bytes: bytes,
         confidence_threshold: float | None = None,
         iou_threshold: float | None = None,
+        detector: Detector | None = None,
+        max_detections: int = 100,
+        class_agnostic: bool = False,
+        allowed_classes: frozenset[str] | None = None,
     ) -> DetectionOutcome:
         """Decode and detect, both behind admission control and off the loop.
 
@@ -135,14 +139,25 @@ class DetectionService:
         server pays full decode cost for requests it is about to reject -- and
         doing it on the event loop blocks every other request while it runs.
 
+        `detector` overrides the default model for this call. Model SELECTION is
+        the registry's job; this service only owns admission control, so the
+        chosen detector is passed in rather than looked up here.
+
         Callers must have already run `validate_image_header`, which is cheap
         enough to sit in front of admission control and rejects malformed input
         without consuming a slot.
         """
         return await self._run_guarded(
             lambda: self._decode_and_detect(
-                raw_bytes, confidence_threshold, iou_threshold
-            )
+                raw_bytes,
+                confidence_threshold,
+                iou_threshold,
+                detector or self._detector,
+                max_detections,
+                class_agnostic,
+                allowed_classes,
+            ),
+            model_name=(detector or self._detector).name,
         )
 
     def _decode_and_detect(
@@ -150,6 +165,10 @@ class DetectionService:
         raw_bytes: bytes,
         confidence_threshold: float | None,
         iou_threshold: float | None,
+        detector: Detector,
+        max_detections: int,
+        class_agnostic: bool,
+        allowed_classes: frozenset[str] | None,
     ) -> InferenceResult:
         """Executed inside the thread pool. Never call from the event loop."""
         # Imported here rather than at module scope to keep the service free of
@@ -157,10 +176,13 @@ class DetectionService:
         from app.utils.validators import decode_pixels
 
         image_bgr = decode_pixels(raw_bytes)
-        return self._detector.detect(
+        return detector.detect(
             image_bgr,
             self._resolve_confidence(confidence_threshold),
             self._resolve_iou(iou_threshold),
+            max_detections=max_detections,
+            class_agnostic=class_agnostic,
+            allowed_classes=allowed_classes,
         )
 
     def _resolve_confidence(self, value: float | None) -> float:
@@ -193,7 +215,9 @@ class DetectionService:
             )
         )
 
-    async def _run_guarded(self, work: Callable[[], InferenceResult]) -> DetectionOutcome:
+    async def _run_guarded(
+        self, work: Callable[[], InferenceResult], model_name: str | None = None
+    ) -> DetectionOutcome:
         """Run `work` in the thread pool under admission control and timeouts.
 
         Single implementation of the ADR-0002 contract, shared by every entry
@@ -251,7 +275,7 @@ class DetectionService:
 
         self._completed_total += 1
         outcome = DetectionOutcome.from_inference(
-            result, self._detector.name, queue_wait_ms
+            result, model_name or self._detector.name, queue_wait_ms
         )
 
         observe_inference(

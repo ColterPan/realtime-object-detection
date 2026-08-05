@@ -64,6 +64,9 @@ class FakeDetector:
         image_bgr: np.ndarray,
         confidence_threshold: float = 0.25,
         iou_threshold: float = 0.45,
+        max_detections: int = 100,
+        class_agnostic: bool = False,
+        allowed_classes: frozenset[str] | None = None,
     ) -> InferenceResult:
         with self._lock:
             self.call_count += 1
@@ -80,6 +83,9 @@ class FakeDetector:
             kept = tuple(
                 d for d in self._detections if d.confidence >= confidence_threshold
             )
+            if allowed_classes is not None:
+                kept = tuple(d for d in kept if d.class_name in allowed_classes)
+            kept = kept[:max_detections]
             return InferenceResult(
                 detections=kept,
                 preprocess_ms=1.0,
@@ -153,6 +159,7 @@ async def api_client(test_settings: Settings) -> AsyncGenerator[AsyncClient, Non
     detector = FakeDetector()
     app.state.detector = detector
     app.state.detection_service = DetectionService(detector, test_settings)
+    app.state.model_registry = StubRegistry(detector)
 
     async def _session_stub() -> AsyncGenerator[object, None]:
         yield _RecordingSession()
@@ -167,6 +174,48 @@ async def api_client(test_settings: Settings) -> AsyncGenerator[AsyncClient, Non
 
     app.state.detection_service.shutdown()
     app.dependency_overrides.clear()
+
+
+class StubRegistry:
+    """Minimal ModelRegistry stand-in for API tests.
+
+    Returns the same FakeDetector regardless of the requested model, but still
+    enforces the real name allowlist -- so a test asserting that an unknown
+    model is rejected exercises the same validation path as production.
+    """
+
+    def __init__(self, detector: object, default: str = "fake-model") -> None:
+        self._detector = detector
+        self._default = default
+
+    @property
+    def default_model(self) -> str:
+        return self._default
+
+    def available(self) -> list[object]:
+        from app.ml.registry import AVAILABLE_MODELS
+
+        return list(AVAILABLE_MODELS)
+
+    def loaded_names(self) -> list[str]:
+        return [self._default]
+
+    def is_loaded(self, name: str) -> bool:
+        return name == self._default
+
+    def resolve(self, requested: str | None) -> str:
+        from app.ml.registry import MODEL_SPECS
+        from app.utils.exceptions import ValidationError
+
+        if requested is None or requested == self._default:
+            return self._default
+        if requested not in MODEL_SPECS:
+            raise ValidationError(f"unknown model {requested!r}")
+        return requested
+
+    def get(self, name: str | None = None) -> object:
+        self.resolve(name)
+        return self._detector
 
 
 class _RecordingSession:

@@ -19,6 +19,7 @@ from sqlalchemy import text
 
 from app.api.dependencies import SettingsDep
 from app.core.logging_config import get_logger
+from app.ml.constants import COCO_CLASSES
 from app.models import database as db
 from app.models.schemas import (
     HealthResponse,
@@ -104,31 +105,33 @@ async def health(
     )
 
 
-@router.get("/models", response_model=list[ModelInfo], summary="Loaded models")
+@router.get("/models", response_model=list[ModelInfo], summary="Available models")
 async def list_models(request: Request, settings: SettingsDep) -> list[ModelInfo]:
     """Describe the currently loaded model.
 
     Phase 4 extends this to a multi-model registry; the response shape is
     already a list so that change is additive rather than breaking.
     """
-    detector = getattr(request.app.state, "detector", None)
-    if detector is None:
-        return [
-            ModelInfo(
-                name=settings.default_model,
-                input_size=settings.model_input_size,
-                num_classes=0,
-                loaded=False,
-            )
-        ]
+    registry = getattr(request.app.state, "model_registry", None)
+    if registry is None:
+        return []
+
+    # Only models whose weights exist on disk. Offering one that would 503 on
+    # selection is worse than not offering it.
     return [
         ModelInfo(
-            name=detector.name,
-            input_size=detector.input_size,
-            num_classes=len(detector.class_names),
-            loaded=True,
-            load_time_ms=round(detector.load_time_ms, 1),
+            name=spec.name,
+            display_name=spec.display_name,
+            description=spec.description,
+            input_size=settings.model_input_size,
+            num_classes=len(COCO_CLASSES),
+            loaded=registry.is_loaded(spec.name),
+            is_default=spec.name == registry.default_model,
+            params_millions=spec.params_millions,
+            relative_speed=spec.relative_speed,
+            quality=spec.quality,
         )
+        for spec in registry.available()
     ]
 
 

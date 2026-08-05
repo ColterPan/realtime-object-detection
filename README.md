@@ -47,6 +47,7 @@ development machine. None are vendor claims.
 | Process RSS | **135 MB** |
 | Model load / size | 53 ms / 12.3 MB |
 | In-browser inference (Chromium, WASM, 4 threads) | **238 ms**, model load 723 ms |
+| yolov8s / yolov8m (server) | 185 ms · 5.3 FPS / 561 ms · 1.7 FPS |
 | Runtime image | API 784 MB, frontend 75 MB |
 
 **Target was p95 < 200 ms. Measured 125.2 ms — met with 37 % headroom.**
@@ -112,7 +113,8 @@ pre/post-processing from a liability into a verified property.
 | CPU-only, deliberately | `get_available_providers()` reports `CPUExecutionProvider` only on this hardware (2 GB MX350, 2022 driver). GPU fallback code would be untestable. |
 | Bounded concurrency, fast rejection | One inference saturates all 4 cores. Requests are admission-controlled by a semaphore and shed with 503 rather than queued indefinitely. [ADR-0002](docs/adr/0002-bounded-concurrency.md) |
 | Webcam runs client-side | Server capacity is ~12 FPS *total*. Moving webcam inference to the viewer's CPU makes it scale to unlimited concurrent users at zero server cost. |
-| Class-aware NMS | OpenCV's `NMSBoxes` is class-agnostic and would delete a person standing in front of a bus. |
+| Class-aware NMS *by default*, agnostic on request | Agnostic NMS would delete a person standing in front of a bus. But the opposite failure — one out-of-vocabulary object collecting five conflicting labels — is just as real, so it is a per-request option. |
+| Three selectable models | Nano/Small/Medium, loaded lazily. Measured, not estimated: 56 / 185 / 561 ms. |
 | Content-addressed cache | Key is SHA-256(bytes) + model + thresholds, so cache invalidation cannot exist — different input is simply a different key. |
 | Cache and rate limiter fail **open** | A dead cache must degrade performance, never availability. |
 
@@ -207,13 +209,19 @@ If VS Code reports packages as missing, its interpreter is stale:
 ## Testing
 
 ```bash
-cd backend  && pytest tests -q                   # 203 tests
+cd backend  && pytest tests -q                   # 264 tests (needs the stack for ~27)
 cd frontend && npx vitest run                    # 33 tests
 cd frontend && npx playwright test               # 9 browser tests
 ```
 
-**203 backend · 33 frontend · 9 browser E2E.** `detection_service.py` — the
+**264 backend · 33 frontend · 9 browser E2E.** `detection_service.py` — the
 admission-control core — is at 100 % coverage.
+
+27 of the backend tests run against a **live stack** and skip when it is down.
+The history and statistics endpoints *are* their SQL — `percentile_cont`,
+`date_trunc`, an EXISTS subquery that must not duplicate rows — and a stubbed
+session would only assert that the code calls methods, not that the queries are
+right. CI covers the same ground in its `docker` job.
 
 The suite is weighted toward pure functions, golden-file regressions, and
 cross-language parity, because that is where coverage carries information.
@@ -243,9 +251,55 @@ Worth listing, because they are the argument for the tests existing:
 | API's Celery broker defaulted to `localhost` | Every video upload failed with connection refused |
 | Frontend healthcheck used `localhost` (→ `::1`) against an IPv4-only listener | 141 consecutive failures on a container serving traffic fine |
 | Worker healthcheck used exec-form `CMD` with `$HOSTNAME` | Same: unhealthy container, working service |
+| SQLAlchemy `Row.count` shadowed by the tuple method | Nonsense percentages in `/statistics` |
+| Speed guidance in the model registry was **guessed** (2.5× / 6×) | Real cost is 3.3× / 10× — corrected to measured values |
 
 The last five were only reachable by running the real stack — none would have
 been caught by unit tests.
+
+---
+
+## Getting good results (read this before filing an accuracy bug)
+
+Two things dominate detection quality, and they are different problems.
+
+### 1. The confidence threshold
+
+Below roughly **0.20**, YOLO returns mostly noise — dozens of 9–15 % boxes that
+are the model saying *"probably nothing, but here's a guess."* Measured on the
+reference image:
+
+| Threshold | yolov8n | yolov8s | yolov8m |
+|---|---|---|---|
+| 0.05 | 7 objects (+handbag) | 10 objects (+tie, +potted plant) | 8 objects (+tie, +potted plant) |
+| **0.25** (default) | **4 person, 1 bus** | **4 person, 1 bus** | **4 person, 1 bus** |
+| 0.50 | 3 person, 1 bus (**loses one**) | 4 person, 1 bus | 4 person, 1 bus |
+
+At the default all three models agree and are correct. At 0.05 every one of them
+produces junk. The UI floor is 0.10 and it warns below 0.20.
+
+That last row is the actual argument for the larger models: they hold detections
+at high thresholds that Nano drops.
+
+### 2. The model only knows 80 things
+
+Every COCO model recognises exactly **80 classes** — people, vehicles, animals,
+food, and common household/office objects. That is the entire vocabulary.
+
+An object outside that set **cannot** be labelled correctly by any of them. Shown
+a suspension trainer, the nearest classes YOLO has are literally `tie` and
+`scissors`, so that is what you get, at low confidence. No threshold, no model
+size, and no amount of tuning fixes this — only training on a dataset that
+contains the object would.
+
+Two controls make that case *presentable* rather than correct:
+
+- **"One label per object"** (`class_agnostic=true`) — suppresses overlapping
+  boxes across classes, so an ambiguous object gets one best guess instead of
+  five conflicting ones stacked on top of each other.
+- **`classes=person,car`** — restrict output to classes you actually care about.
+  Unknown names are rejected rather than silently ignored, because a typo like
+  `peson` would otherwise filter everything out and look like a model failure.
 
 ---
 

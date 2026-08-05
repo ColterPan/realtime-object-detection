@@ -46,6 +46,9 @@ class Detector(Protocol):
         image_bgr: np.ndarray,
         confidence_threshold: float,
         iou_threshold: float,
+        max_detections: int = 100,
+        class_agnostic: bool = False,
+        allowed_classes: frozenset[str] | None = None,
     ) -> InferenceResult: ...
 
 
@@ -158,6 +161,9 @@ class OnnxYoloDetector:
         image_bgr: np.ndarray,
         confidence_threshold: float = 0.25,
         iou_threshold: float = 0.45,
+        max_detections: int = 100,
+        class_agnostic: bool = False,
+        allowed_classes: frozenset[str] | None = None,
     ) -> InferenceResult:
         """Run the full pipeline on one image.
 
@@ -194,6 +200,9 @@ class OnnxYoloDetector:
             class_names=self._class_names,
             confidence_threshold=confidence_threshold,
             iou_threshold=iou_threshold,
+            max_detections=max_detections,
+            class_agnostic=class_agnostic,
+            allowed_classes=allowed_classes,
         )
         t3 = time.perf_counter()
 

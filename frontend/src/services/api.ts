@@ -13,6 +13,7 @@ import type {
   DetectionParams,
   HealthResponse,
   ImageDetectionResponse,
+  ModelInfo,
 } from '../types/detection';
 
 /** Relative by default: dev proxies /api, production serves both behind nginx. */
@@ -102,6 +103,14 @@ export async function detectImage(
     if (options.iouThreshold !== undefined) {
       form.append('iou_threshold', String(options.iouThreshold));
     }
+    if (options.model) form.append('model', options.model);
+    if (options.maxDetections !== undefined) {
+      form.append('max_detections', String(options.maxDetections));
+    }
+    if (options.classAgnostic !== undefined) {
+      form.append('class_agnostic', String(options.classAgnostic));
+    }
+    if (options.classes) form.append('classes', options.classes);
 
     // No Content-Type header: the browser must set the multipart boundary.
     const response = await fetch(`${API_PREFIX}/detect/image`, {
@@ -136,4 +145,11 @@ export async function fetchHealth(signal?: AbortSignal): Promise<HealthResponse>
     throw await toApiError(response);
   }
   return (await response.json()) as HealthResponse;
+}
+
+
+export async function fetchModels(signal?: AbortSignal): Promise<ModelInfo[]> {
+  const response = await fetch(`${API_PREFIX}/models`, signal ? { signal } : {});
+  if (!response.ok) throw await toApiError(response);
+  return (await response.json()) as ModelInfo[];
 }

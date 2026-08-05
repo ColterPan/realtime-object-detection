@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, File, Form, Query, Request, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import DetectionServiceDep, SettingsDep
+from app.api.dependencies import DetectionServiceDep, RegistryDep, SettingsDep
 from app.core.logging_config import get_logger
 from app.models import database as db
 from app.models.schemas import (
@@ -74,11 +74,28 @@ async def read_upload_within_limit(upload: UploadFile, max_bytes: int) -> bytes:
 async def detect_image(
     request: Request,
     service: DetectionServiceDep,
+    registry: RegistryDep,
     settings: SettingsDep,
     session: db.AsyncSessionDep,
     image: UploadFile = File(description="Image file (jpg, png, bmp, webp)"),
     confidence_threshold: float | None = Form(default=None, ge=0.0, le=1.0),
     iou_threshold: float | None = Form(default=None, ge=0.0, le=1.0),
+    model: str | None = Form(
+        default=None, description="yolov8n | yolov8s | yolov8m. Larger is slower."
+    ),
+    max_detections: int = Form(
+        default=100, ge=1, le=300, description="Cap on returned boxes."
+    ),
+    class_agnostic: bool = Form(
+        default=False,
+        description=(
+            "Suppress overlapping boxes across classes. Useful when one "
+            "out-of-vocabulary object collects several conflicting labels."
+        ),
+    ),
+    classes: str | None = Form(
+        default=None, description="Comma-separated class allowlist, e.g. 'person,car'."
+    ),
     persist: bool = Query(default=True, description="Store the result in history"),
 ) -> ImageDetectionResponse:
     """Run object detection on an uploaded image.
@@ -113,6 +130,9 @@ async def detect_image(
         content_hash=content_hash[:12],
     )
 
+    resolved_model = registry.resolve(model)
+    allowed_classes = _parse_class_filter(classes)
+
     effective_confidence = (
         confidence_threshold
         if confidence_threshold is not None
@@ -131,7 +151,11 @@ async def detect_image(
     cache_key: str | None = None
     if cache is not None:
         cache_key = cache.build_key(
-            content_hash, service.model_name, effective_confidence, effective_iou
+            content_hash,
+            resolved_model,
+            effective_confidence,
+            effective_iou,
+            extra=f"{max_detections}:{int(class_agnostic)}:{classes or ''}",
         )
         cached = await cache.get_result(cache_key)
         if cached is not None:
@@ -149,6 +173,10 @@ async def detect_image(
         raw,
         confidence_threshold=confidence_threshold,
         iou_threshold=iou_threshold,
+        detector=registry.get(resolved_model),
+        max_detections=max_detections,
+        class_agnostic=class_agnostic,
+        allowed_classes=allowed_classes,
     )
 
     detections = [DetectionSchema.from_ml(d) for d in outcome.detections]
@@ -253,3 +281,26 @@ async def _persist(
         for d in detections
     ]
     session.add(record)
+
+
+def _parse_class_filter(raw: str | None) -> frozenset[str] | None:
+    """Parse a comma-separated class allowlist.
+
+    Unknown names are rejected rather than silently ignored: a typo like
+    "peson" would otherwise filter everything out and look like the model
+    failing to detect anything.
+    """
+    if not raw or not raw.strip():
+        return None
+
+    from app.ml.constants import COCO_CLASSES
+
+    requested = {name.strip().lower() for name in raw.split(",") if name.strip()}
+    unknown = requested - set(COCO_CLASSES)
+    if unknown:
+        raise ValidationError(
+            f"unknown class name(s): {sorted(unknown)}. "
+            "The model recognises only the 80 COCO classes.",
+            unknown=sorted(unknown),
+        )
+    return frozenset(requested)

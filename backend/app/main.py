@@ -29,6 +29,7 @@ from app.middleware.metrics_middleware import MetricsMiddleware
 from app.middleware.rate_limiter import RateLimitMiddleware
 from app.middleware.request_context import RequestContextMiddleware
 from app.ml.detector import OnnxYoloDetector
+from app.ml.registry import ModelRegistry
 from app.models import database as db
 from app.services.cache_service import CacheService
 from app.services.detection_service import DetectionService
@@ -62,6 +63,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     app.state.detector = None
     app.state.detection_service = None
+    # Registry is always constructed; it loads models lazily, so an
+    # unavailable variant costs nothing until someone asks for it.
+    app.state.model_registry = ModelRegistry(settings)
 
     try:
         detector = OnnxYoloDetector(

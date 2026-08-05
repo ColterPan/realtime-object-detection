@@ -164,10 +164,18 @@ class InferenceStats(BaseModel):
 
 
 class ModelInfo(BaseModel):
+    """A selectable model. Speed figures are measured, not estimated."""
+
     name: str
+    display_name: str = ""
+    description: str = ""
     input_size: int
     num_classes: int
     loaded: bool
+    is_default: bool = False
+    params_millions: float = 0.0
+    relative_speed: str = ""
+    quality: str = ""
     load_time_ms: float | None = None
 
 

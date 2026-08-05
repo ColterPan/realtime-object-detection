@@ -82,20 +82,34 @@ def non_max_suppression(
     class_ids: np.ndarray,
     iou_threshold: float,
     score_threshold: float,
+    class_agnostic: bool = False,
 ) -> np.ndarray:
-    """Class-aware NMS. Returns the indices to keep.
+    """Non-maximum suppression. Returns the indices to keep.
 
-    `cv2.dnn.NMSBoxes` is class-agnostic, which would wrongly suppress a person
-    standing in front of a car when their boxes overlap. Shifting each class into
-    its own coordinate band by `class_id * NMS_CLASS_OFFSET` makes boxes of
-    different classes non-overlapping by construction, so a single agnostic pass
-    behaves class-aware. Offsets are applied to a copy and discarded.
+    Class-aware by default. `cv2.dnn.NMSBoxes` is class-agnostic, which would
+    wrongly suppress a person standing in front of a car when their boxes
+    overlap. Shifting each class into its own coordinate band by
+    `class_id * NMS_CLASS_OFFSET` makes boxes of different classes
+    non-overlapping by construction, so a single agnostic pass behaves
+    class-aware. Offsets are applied to a copy and discarded.
+
+    `class_agnostic=True` skips the offset, so overlapping boxes suppress each
+    other REGARDLESS of class and only the highest-scoring label survives. That
+    is wrong for genuinely overlapping distinct objects, but right for the
+    opposite failure: one out-of-vocabulary object (a strap, say) collecting
+    five overlapping guesses -- tie, scissors, tie, tie -- because no COCO class
+    fits it. Offered as a per-request option, not a default, because the two
+    situations are indistinguishable from the boxes alone and only the caller
+    knows which they are looking at.
     """
     if boxes_xyxy.shape[0] == 0:
         return np.empty((0,), dtype=np.int64)
 
-    offsets = (class_ids * NMS_CLASS_OFFSET).astype(np.float32)[:, np.newaxis]
-    shifted = boxes_xyxy + offsets
+    if class_agnostic:
+        shifted = boxes_xyxy
+    else:
+        offsets = (class_ids * NMS_CLASS_OFFSET).astype(np.float32)[:, np.newaxis]
+        shifted = boxes_xyxy + offsets
 
     # OpenCV expects [x, y, width, height].
     widths = shifted[:, 2] - shifted[:, 0]
@@ -145,11 +159,29 @@ def postprocess(
     class_names: tuple[str, ...],
     confidence_threshold: float,
     iou_threshold: float,
+    max_detections: int = 100,
+    class_agnostic: bool = False,
+    allowed_classes: frozenset[str] | None = None,
 ) -> tuple[Detection, ...]:
-    """Full postprocessing pass, sorted by descending confidence."""
+    """Full postprocessing pass, sorted by descending confidence.
+
+    `max_detections` caps the output at the highest-confidence N. YOLO can emit
+    hundreds of boxes at a low threshold, and past a certain point they are
+    noise that makes the result unreadable rather than information.
+
+    `allowed_classes` filters to a caller-supplied set of class names, applied
+    AFTER NMS so suppression still accounts for the objects being discarded.
+    Filtering first would let a suppressed duplicate survive because its
+    suppressor was removed.
+    """
     boxes, scores, class_ids = decode_predictions(raw_output, confidence_threshold)
     keep = non_max_suppression(
-        boxes, scores, class_ids, iou_threshold, confidence_threshold
+        boxes,
+        scores,
+        class_ids,
+        iou_threshold,
+        confidence_threshold,
+        class_agnostic=class_agnostic,
     )
     if keep.size == 0:
         return ()
@@ -177,5 +209,10 @@ def postprocess(
             final_boxes, final_scores, final_class_ids, strict=True
         )
     ]
+    if allowed_classes is not None:
+        detections = [d for d in detections if d.class_name in allowed_classes]
+
     detections.sort(key=lambda d: d.confidence, reverse=True)
-    return tuple(detections)
+    # Cap after sorting, so the survivors are the most confident ones rather
+    # than whichever happened to come first out of NMS.
+    return tuple(detections[:max_detections])

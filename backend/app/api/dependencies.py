@@ -13,6 +13,7 @@ from fastapi import Depends, Request
 
 from app.core.config import Settings, get_settings
 from app.ml.detector import OnnxYoloDetector
+from app.ml.registry import ModelRegistry
 from app.services.detection_service import DetectionService
 from app.utils.exceptions import ModelLoadError
 
@@ -45,6 +46,15 @@ def get_detector(request: Request) -> OnnxYoloDetector:
     return detector
 
 
+def get_model_registry(request: Request) -> ModelRegistry:
+    """The process-wide model registry."""
+    registry: ModelRegistry | None = getattr(request.app.state, "model_registry", None)
+    if registry is None:
+        raise ModelLoadError("Model registry is unavailable.")
+    return registry
+
+
 SettingsDep = Annotated[Settings, Depends(get_app_settings)]
+RegistryDep = Annotated[ModelRegistry, Depends(get_model_registry)]
 DetectionServiceDep = Annotated[DetectionService, Depends(get_detection_service)]
 DetectorDep = Annotated[OnnxYoloDetector, Depends(get_detector)]

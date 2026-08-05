@@ -75,14 +75,20 @@ class CacheService:
         return round(self.hits / total, 4) if total else 0.0
 
     @staticmethod
-    def build_key(content_hash: str, model: str, confidence: float, iou: float) -> str:
+    def build_key(
+        content_hash: str,
+        model: str,
+        confidence: float,
+        iou: float,
+        extra: str = "",
+    ) -> str:
         """Content-addressed key.
 
         Thresholds are part of the key because they change the output: the same
         image at 0.25 and at 0.80 are genuinely different results, and conflating
         them would serve the wrong one.
         """
-        return f"{RESULT_PREFIX}{model}:{confidence:.3f}:{iou:.3f}:{content_hash}"
+        return f"{RESULT_PREFIX}{model}:{confidence:.3f}:{iou:.3f}:{extra}:{content_hash}"
 
     async def get_result(self, key: str) -> dict[str, Any] | None:
         """Fetch a cached result, or None on miss, error, or no cache."""
