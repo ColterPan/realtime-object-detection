@@ -31,8 +31,8 @@ import numpy as np
 
 from app.core.config import Settings
 from app.core.logging_config import get_logger
-from app.ml.detector import Detector
 from app.core.metrics import inference_rejected_total, observe_inference
+from app.ml.detector import Detector
 from app.ml.types import Detection, InferenceResult
 from app.utils.exceptions import CapacityError, InferenceTimeoutError
 

@@ -283,9 +283,7 @@ class TestBackpressureOverHttp:
         import asyncio
 
         from app.services.detection_service import DetectionService
-        from tests.conftest import FakeDetector
-
-        from tests.conftest import StubRegistry
+        from tests.conftest import FakeDetector, StubRegistry
 
         slow = FakeDetector(delay_seconds=0.5)
         app = api_client._transport.app  # type: ignore[attr-defined]

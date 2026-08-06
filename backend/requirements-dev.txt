@@ -18,8 +18,14 @@ pytest-cov>=6.0,<8
 httpx>=0.28,<1                  # ASGI transport for FastAPI integration tests
 
 # ---- Lint / types ----
-ruff>=0.8,<1
-mypy>=1.13,<2
+# Linters are PINNED EXACTLY, not ranged.
+#
+# A floating linter version means CI can fail on a commit that changed nothing,
+# because a new release added a rule. Worse, it can disagree with the developer's
+# local install, so "it passes on my machine" becomes literally true and useless.
+# Bump these deliberately, in their own commit, with the fixes alongside.
+ruff==0.16.1
+mypy==1.20.2
 types-redis>=4.6
 
 # ---- Benchmarking (scripts/benchmark.py) ----

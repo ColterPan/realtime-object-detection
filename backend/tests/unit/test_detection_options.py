@@ -147,8 +147,14 @@ class TestClassFilter:
             ((500.0, 100.0, 20.0, 20.0), 5, 0.7),
         ]
         raw = make_output(entries)
-        names = ("person", "bicycle", "car", "motorcycle", "airplane", "bus") + tuple(
-            f"c{i}" for i in range(6, NUM_CLASSES)
+        names = (
+            "person",
+            "bicycle",
+            "car",
+            "motorcycle",
+            "airplane",
+            "bus",
+            *(f"c{i}" for i in range(6, NUM_CLASSES)),
         )
 
         kept = postprocess(

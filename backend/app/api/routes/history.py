@@ -53,6 +53,10 @@ async def list_detections(
     page_size: int = Query(default=20, ge=1, le=MAX_PAGE_SIZE),
     source_type: str | None = Query(default=None, pattern="^(image|video|webcam)$"),
     class_name: str | None = Query(default=None, max_length=64),
+    request_id: uuid.UUID | None = Query(
+        default=None,
+        description="Exact match on the request_id returned by a detect call.",
+    ),
     min_objects: int | None = Query(default=None, ge=0),
     start_date: datetime | None = None,
     end_date: datetime | None = None,
@@ -66,7 +70,7 @@ async def list_detections(
 
     query = select(db.Detection)
     query = _apply_filters(
-        query, source_type, class_name, min_objects, start_date, end_date
+        query, source_type, class_name, min_objects, start_date, end_date, request_id
     )
 
     # Count over the same filtered subquery, so the total always matches the
@@ -302,7 +306,13 @@ def _apply_filters(
     min_objects: int | None,
     start_date: datetime | None,
     end_date: datetime | None,
+    request_id: uuid.UUID | None = None,
 ) -> Select:
+    if request_id is not None:
+        # Exact lookup. A caller that holds a request_id from a detect response
+        # can find its own row without paging through everyone else's, which is
+        # otherwise racy under concurrent writes.
+        query = query.where(db.Detection.request_id == request_id)
     if source_type:
         query = query.where(db.Detection.source_type == source_type)
     if min_objects is not None:

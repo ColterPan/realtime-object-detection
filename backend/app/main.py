@@ -23,8 +23,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes import detection, health, history, metrics, video
 from app.core.config import Settings, get_settings
 from app.core.logging_config import configure_logging, get_logger
-from app.middleware.error_handler import register_exception_handlers
 from app.core.metrics import model_load_duration_seconds
+from app.middleware.error_handler import register_exception_handlers
 from app.middleware.metrics_middleware import MetricsMiddleware
 from app.middleware.rate_limiter import RateLimitMiddleware
 from app.middleware.request_context import RequestContextMiddleware

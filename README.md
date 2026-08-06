@@ -130,7 +130,7 @@ Full interactive docs at `/docs`. Summary:
 | `POST` | `/api/v1/detect/video` | Queue a video → 202 + task id |
 | `GET` | `/api/v1/detect/video/{id}/progress` | Poll progress |
 | `GET` | `/api/v1/detect/video/{id}/result` | Fetch the finished analysis |
-| `GET` | `/api/v1/detections` | Paginated, filterable history |
+| `GET` | `/api/v1/detections` | Paginated history. Filter by `request_id`, `source_type`, `class_name`, `min_objects`, date range |
 | `GET` | `/api/v1/detections/{id}` | One detection in full |
 | `DELETE` | `/api/v1/detections/{id}` | Erase (GDPR-style) |
 | `GET` | `/api/v1/statistics` | Aggregates, percentiles, time series |

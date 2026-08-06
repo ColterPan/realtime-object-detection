@@ -81,41 +81,26 @@ def seeded(client: httpx.Client) -> str:
 
 
 def _find_by_request_id(
-    client: httpx.Client,
-    request_id: str,
-    max_pages: int = 5,
-    timeout_seconds: float = 5.0,
+    client: httpx.Client, request_id: str, timeout_seconds: float = 10.0
 ) -> dict[str, object] | None:
-    """Find a detection by request_id, tolerating the commit window.
+    """Look a detection up by its request_id.
 
-    Two real effects to handle here:
+    Uses the exact-match filter rather than paging the whole listing. Paging was
+    unavoidably racy: under concurrent writes the row could move off the page
+    being searched, and the test failed roughly one run in four for reasons that
+    had nothing to do with what it was testing.
 
-    1. **Paging.** Searching only page 1 assumed nothing else was writing rows,
-       which is false when the whole suite runs.
-
-    2. **Read-after-write.** `get_session` commits during FastAPI's DEPENDENCY
-       TEARDOWN, which runs after the response has been sent. A client can
-       therefore hold a 200 for a fraction of a millisecond before the row is
-       visible on another connection. Polling closes that window.
-
-    The second point is a genuine property of the API, not a test artifact: a
-    caller that POSTs and immediately GETs history is not guaranteed to see its
-    own write. It is documented rather than engineered away, because moving the
-    commit into the route would put transaction management back into handlers --
-    exactly what the session dependency exists to prevent.
+    Still polls, because `get_session` commits during FastAPI's DEPENDENCY
+    TEARDOWN -- after the response is sent -- so a client can hold a 200 for a
+    moment before its row is visible on another connection. That is a real
+    property of the API, documented rather than engineered away: moving the
+    commit into the route would put transaction management back into handlers.
     """
     deadline = time.time() + timeout_seconds
     while True:
-        for page in range(1, max_pages + 1):
-            body = client.get(
-                "/detections", params={"page": page, "page_size": 50}
-            ).json()
-            for item in body["items"]:
-                if item["request_id"] == request_id:
-                    return item
-            if page >= body["total_pages"]:
-                break
-
+        body = client.get("/detections", params={"request_id": request_id}).json()
+        if body["items"]:
+            return body["items"][0]
         if time.time() >= deadline:
             return None
         time.sleep(0.1)
