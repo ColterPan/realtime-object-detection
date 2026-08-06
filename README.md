@@ -188,21 +188,15 @@ pip install -r requirements-export.txt
 python scripts/export_model.py
 ```
 
-### A note on the virtualenv
-
-This project lives in a OneDrive-synced folder. A venv is ~1.4 GB across ~47,000
-files, and syncing that causes locked-file failures mid-install and quota
-exhaustion. `backend/.venv` is therefore a **directory junction** to
-`C:\dev\venvs\object-detection`; OneDrive does not follow junctions, so the
-environment is invisible to sync while appearing exactly where tools expect it.
-
-```powershell
-# recreate if lost
-New-Item -ItemType Junction -Path backend\.venv -Target C:\dev\venvs\object-detection
-```
-
-If VS Code reports packages as missing, its interpreter is stale:
-**Ctrl+Shift+P → Python: Select Interpreter →** `backend\.venv\Scripts\python.exe`.
+> **Tip for cloud-synced folders (OneDrive, Dropbox, iCloud).** A Python venv
+> is ~1.4 GB across ~47,000 files. Syncing that causes locked-file failures
+> during `pip install` and can exhaust a storage quota on its own. Keep
+> `backend/.venv` outside the synced tree. On Windows a directory junction
+> works well, since OneDrive does not follow them:
+>
+> ```powershell
+> New-Item -ItemType Junction -Path backend\.venv -Target C:\venvs\detection
+> ```
 
 ---
 
