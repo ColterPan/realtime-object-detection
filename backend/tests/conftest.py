@@ -12,6 +12,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import AsyncGenerator, Iterator
+from contextlib import asynccontextmanager
 
 import numpy as np
 import pytest
@@ -132,14 +133,20 @@ def blank_image() -> np.ndarray:
     return np.full((480, 640, 3), 128, dtype=np.uint8)
 
 
-@pytest.fixture
-async def api_client(test_settings: Settings) -> AsyncGenerator[AsyncClient, None]:
-    """HTTP client wired to the app in-process.
+@asynccontextmanager
+async def _running_app(
+    test_settings: Settings, cache: object | None = None
+) -> AsyncGenerator[tuple[AsyncClient, FakeDetector, list[object]], None]:
+    """Build the app in-process and yield a client, the detector, and the rows.
 
     Uses ASGITransport rather than a live server: no port binding, no startup
     wait, and no chance of hitting a stale process left over from another test
     run -- which is a real failure mode on Windows, where killing a background
     server is unreliable.
+
+    `persisted` accumulates every object handed to `session.add` across all
+    requests, which is what lets a test assert that a history row was written
+    without needing a real database.
     """
     from fastapi import FastAPI
 
@@ -160,20 +167,47 @@ async def api_client(test_settings: Settings) -> AsyncGenerator[AsyncClient, Non
     app.state.detector = detector
     app.state.detection_service = DetectionService(detector, test_settings)
     app.state.model_registry = StubRegistry(detector)
+    if cache is not None:
+        app.state.cache = cache
+
+    persisted: list[object] = []
 
     async def _session_stub() -> AsyncGenerator[object, None]:
-        yield _RecordingSession()
+        yield _RecordingSession(persisted)
 
     app.dependency_overrides[get_app_settings] = lambda: test_settings
     app.dependency_overrides[db.get_session] = _session_stub
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        client.detector = detector  # type: ignore[attr-defined]
-        yield client
+        yield client, detector, persisted
 
     app.state.detection_service.shutdown()
     app.dependency_overrides.clear()
+
+
+@pytest.fixture
+async def api_client(test_settings: Settings) -> AsyncGenerator[AsyncClient, None]:
+    """HTTP client wired to the app in-process, with no result cache."""
+    async with _running_app(test_settings) as (client, detector, _):
+        client.detector = detector  # type: ignore[attr-defined]
+        yield client
+
+
+@pytest.fixture
+async def cached_api_client(
+    test_settings: Settings,
+) -> AsyncGenerator[tuple[AsyncClient, FakeCache, list[object]], None]:
+    """Client with a working in-memory result cache, plus the persisted rows.
+
+    A separate fixture because `api_client` sets no `app.state.cache` at all,
+    which means the entire cache-hit branch of the detect endpoint went
+    unexercised by the fast test suite -- and that is exactly where a real bug
+    was hiding. See tests/integration/test_cache_persistence.py.
+    """
+    cache = FakeCache()
+    async with _running_app(test_settings, cache=cache) as (client, _, persisted):
+        yield client, cache, persisted
 
 
 class StubRegistry:
@@ -218,6 +252,42 @@ class StubRegistry:
         return self._detector
 
 
+class FakeCache:
+    """In-memory stand-in for CacheService.
+
+    Mirrors the real key-building rules exactly, because a fake that keys
+    differently would pass tests the real cache fails. Everything else is a
+    dict.
+    """
+
+    def __init__(self) -> None:
+        self.store: dict[str, dict[str, object]] = {}
+        self.hits = 0
+        self.misses = 0
+
+    @staticmethod
+    def build_key(
+        content_hash: str, model: str, confidence: float, iou: float, extra: str = ""
+    ) -> str:
+        from app.services.cache_service import CacheService
+
+        return CacheService.build_key(content_hash, model, confidence, iou, extra)
+
+    async def get_result(self, key: str) -> dict[str, object] | None:
+        payload = self.store.get(key)
+        if payload is None:
+            self.misses += 1
+            return None
+        self.hits += 1
+        # Copy: the endpoint mutates the returned dict (request_id, cached,
+        # created_at), and the real cache hands back a fresh JSON decode each
+        # time. A shared reference would let one request corrupt the next.
+        return dict(payload)
+
+    async def set_result(self, key: str, payload: dict[str, object]) -> None:
+        self.store[key] = dict(payload)
+
+
 class _RecordingSession:
     """Minimal AsyncSession stand-in.
 
@@ -226,8 +296,8 @@ class _RecordingSession:
     is the only place ORM behaviour is worth asserting.
     """
 
-    def __init__(self) -> None:
-        self.added: list[object] = []
+    def __init__(self, sink: list[object] | None = None) -> None:
+        self.added: list[object] = sink if sink is not None else []
 
     def add(self, instance: object) -> None:
         self.added.append(instance)

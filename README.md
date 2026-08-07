@@ -203,15 +203,23 @@ python scripts/export_model.py
 ## Testing
 
 ```bash
-cd backend  && pytest tests -q                   # 264 tests (needs the stack for ~27)
+cd backend  && pytest tests -q                   # 273 tests (needs the stack for 28)
 cd frontend && npx vitest run                    # 33 tests
 cd frontend && npx playwright test               # 9 browser tests
 ```
 
-**264 backend · 33 frontend · 9 browser E2E.** `detection_service.py` — the
-admission-control core — is at 100 % coverage.
+**273 backend · 33 frontend · 9 browser E2E.** `detection_service.py` — the
+admission-control core — is at 99 % coverage.
 
-27 of the backend tests run against a **live stack** and skip when it is down.
+Line coverage over `app/` is **71.7 %**, and that figure is worth reading
+carefully rather than comparing to a target. Coverage is collected from the
+local pytest process, but 28 of these tests drive the stack over HTTP, so the
+code they exercise runs *inside the container* and scores zero here.
+`cache_service.py` reads 50 % and `workers/tasks.py` reads 0 % for exactly that
+reason — both are covered, just not by a process this report can see. Chasing
+the number by mocking Redis and Celery would raise it while testing less.
+
+28 of the backend tests run against a **live stack** and skip when it is down.
 The history and statistics endpoints *are* their SQL — `percentile_cont`,
 `date_trunc`, an EXISTS subquery that must not duplicate rows — and a stubbed
 session would only assert that the code calls methods, not that the queries are
@@ -245,11 +253,19 @@ Worth listing, because they are the argument for the tests existing:
 | API's Celery broker defaulted to `localhost` | Every video upload failed with connection refused |
 | Frontend healthcheck used `localhost` (→ `::1`) against an IPv4-only listener | 141 consecutive failures on a container serving traffic fine |
 | Worker healthcheck used exec-form `CMD` with `$HOSTNAME` | Same: unhealthy container, working service |
-| SQLAlchemy `Row.count` shadowed by the tuple method | Nonsense percentages in `/statistics` |
 | Speed guidance in the model registry was **guessed** (2.5× / 6×) | Real cost is 3.3× / 10× — corrected to measured values |
+| A cache hit skipped persistence, so `persist=true` after any `persist=false` wrote no row | 200 OK returning a `request_id` that resolves to nothing |
+| `/statistics` percentages divided by the top-10 slice, not all objects | Every class overstated whenever >10 classes were present |
 
-The last five were only reachable by running the real stack — none would have
+The middle five were only reachable by running the real stack — none would have
 been caught by unit tests.
+
+The last two are the same shape as each other and worth naming: **a second code
+path that a later change never reached.** The cache-hit branch had no coverage
+at all, because the fast test suite never put a cache in `app.state`. Both
+paths now persist through one function built from the response object, so the
+next field added is stored by both automatically — the divergence is closed
+structurally, not by remembering to edit two places.
 
 ---
 

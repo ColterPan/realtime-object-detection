@@ -19,7 +19,6 @@ from app.models.schemas import (
     ImageDetectionResponse,
     TimingSchema,
 )
-from app.services.detection_service import DetectionOutcome
 from app.utils.exceptions import ValidationError
 from app.utils.validators import (
     ALLOWED_IMAGE_EXTENSIONS,
@@ -150,6 +149,9 @@ async def detect_image(
     cache = getattr(request.app.state, "cache", None)
     cache_key: str | None = None
     if cache is not None:
+        # `persist` is deliberately NOT part of the key. It changes what we do
+        # with the result, not what the result is, and keying on it would store
+        # the same answer twice.
         cache_key = cache.build_key(
             content_hash,
             resolved_model,
@@ -164,7 +166,28 @@ async def detect_image(
             # answerable from cache, and the id must still correlate with logs.
             cached["request_id"] = str(request_id)
             cached["cached"] = True
-            return ImageDetectionResponse.model_validate(cached)
+            # Refresh the timestamp too. It dates THIS response, and leaving the
+            # original would disagree with the history row written below, which
+            # the database stamps with now().
+            cached["created_at"] = datetime.now(UTC)
+            cached_response = ImageDetectionResponse.model_validate(cached)
+
+            # A cache hit still persists. It used to return here, on the theory
+            # that "the original request already stored the row" -- which is
+            # false whenever that original ran with persist=false. The caller
+            # then got a 200 and a request_id that resolved to nothing.
+            #
+            # Caching exists to skip INFERENCE, which costs ~56-560 ms. Skipping
+            # a single INSERT saves nothing worth an inconsistent contract.
+            if persist:
+                await _persist(
+                    session=session,
+                    response=cached_response,
+                    content_hash=content_hash,
+                    settings_confidence=effective_confidence,
+                    settings_iou=effective_iou,
+                )
+            return cached_response
 
     # Decode happens inside the admission slot and on the thread pool. Decoding
     # before this point would mean paying full decode cost for requests about to
@@ -180,30 +203,6 @@ async def detect_image(
     )
 
     detections = [DetectionSchema.from_ml(d) for d in outcome.detections]
-    summary = DetectionSummary.from_detections(outcome.detections)
-    created_at = datetime.now(UTC)
-
-    if persist:
-        await _persist(
-            session=session,
-            request_id=request_id,
-            outcome=outcome,
-            detections=detections,
-            summary=summary,
-            content_hash=content_hash,
-            width=width,
-            height=height,
-            settings_confidence=(
-                confidence_threshold
-                if confidence_threshold is not None
-                else settings.default_confidence_threshold
-            ),
-            settings_iou=(
-                iou_threshold
-                if iou_threshold is not None
-                else settings.default_iou_threshold
-            ),
-        )
 
     response = ImageDetectionResponse(
         request_id=request_id,
@@ -211,7 +210,7 @@ async def detect_image(
         image_width=width,
         image_height=height,
         detections=detections,
-        summary=summary,
+        summary=DetectionSummary.from_detections(outcome.detections),
         timing=TimingSchema(
             preprocess_ms=round(outcome.preprocess_ms, 2),
             inference_ms=round(outcome.inference_ms, 2),
@@ -219,8 +218,20 @@ async def detect_image(
             queue_wait_ms=round(outcome.queue_wait_ms, 2),
             total_ms=round(outcome.total_ms, 2),
         ),
-        created_at=created_at,
+        created_at=datetime.now(UTC),
     )
+
+    # Both the cold path and the cache-hit path above persist through this one
+    # call, built from the response object rather than from whatever locals
+    # happen to be in scope. That is what stops them drifting apart again.
+    if persist:
+        await _persist(
+            session=session,
+            response=response,
+            content_hash=content_hash,
+            settings_confidence=effective_confidence,
+            settings_iou=effective_iou,
+        )
 
     if cache is not None and cache_key is not None:
         # Written after persistence, so a cached response can never be newer
@@ -233,38 +244,38 @@ async def detect_image(
 async def _persist(
     *,
     session: AsyncSession,
-    request_id: uuid.UUID,
-    outcome: DetectionOutcome,
-    detections: list[DetectionSchema],
-    summary: DetectionSummary,
+    response: ImageDetectionResponse,
     content_hash: str,
-    width: int,
-    height: int,
     settings_confidence: float,
     settings_iou: float,
 ) -> None:
     """Write the detection and its normalised objects.
+
+    Takes the finished response rather than the raw inference outcome, so that a
+    cache hit -- which has a response but no outcome -- persists through exactly
+    the same code. Anything added to the response is therefore stored by both
+    paths automatically.
 
     Called inside the request's transaction; `get_session` commits on success
     and rolls back on any exception, so a partial write cannot be committed.
     """
     record = db.Detection(
         id=uuid.uuid4(),
-        request_id=request_id,
+        request_id=response.request_id,
         source_type="image",
         content_hash=content_hash,
-        model_name=outcome.model_name,
+        model_name=response.model_name,
         confidence_threshold=settings_confidence,
         iou_threshold=settings_iou,
-        processing_time_ms=int(outcome.total_ms),
-        queue_wait_ms=int(outcome.queue_wait_ms),
-        objects_detected=len(detections),
-        image_width=width,
-        image_height=height,
+        processing_time_ms=int(response.timing.total_ms),
+        queue_wait_ms=int(response.timing.queue_wait_ms),
+        objects_detected=len(response.detections),
+        image_width=response.image_width,
+        image_height=response.image_height,
         # JSONB copy: replays the exact response without a join or a migration.
         detection_data={
-            "detections": [d.model_dump() for d in detections],
-            "summary": summary.model_dump(),
+            "detections": [d.model_dump() for d in response.detections],
+            "summary": response.summary.model_dump(),
         },
         status="success",
     )
@@ -278,7 +289,7 @@ async def _persist(
             bbox_x2=d.bbox.x2,
             bbox_y2=d.bbox.y2,
         )
-        for d in detections
+        for d in response.detections
     ]
     session.add(record)
 

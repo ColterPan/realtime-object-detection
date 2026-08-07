@@ -241,17 +241,28 @@ async def statistics(
         )
     ).all()
 
-    object_total = sum(row.object_count for row in class_rows) or 1
-
-    unique_classes = int(
-        (
-            await session.execute(
-                select(func.count(func.distinct(db.DetectedObject.class_name)))
-                .join(db.Detection, db.DetectedObject.detection_id == db.Detection.id)
-                .where(*window)
+    # Both totals come from ONE pass over the same join, because they must agree
+    # with each other and with class_rows above.
+    distinct_classes, all_objects = (
+        await session.execute(
+            select(
+                func.count(func.distinct(db.DetectedObject.class_name)),
+                func.count(db.DetectedObject.id),
             )
-        ).scalar_one()
-    )
+            .join(db.Detection, db.DetectedObject.detection_id == db.Detection.id)
+            .where(*window)
+        )
+    ).one()
+
+    unique_classes = int(distinct_classes)
+
+    # Denominator is EVERY object in the window, not just the ones in the top-N
+    # slice. Dividing by the slice total made the percentages always sum to 100
+    # and overstated each class: with 30 classes present, a "person: 40%" really
+    # meant 40% of the top ten. Readers assume "40% of everything detected", so
+    # that is now what it means. The column may legitimately sum to less than
+    # 100 -- that is the tail, and it is information, not an error.
+    object_total = int(all_objects) or 1
 
     # date_trunc buckets in the database rather than in Python, so only the
     # bucketed rows cross the wire.

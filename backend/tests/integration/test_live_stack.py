@@ -194,9 +194,10 @@ class TestHistory:
         request_id = response.json()["request_id"]
 
         body = response.json()
-        # A cache HIT returns early without persisting -- by design, since the
-        # original request already stored the row. If that happened here the
-        # image was not unique, which is a bug in the fixture, not the app.
+        # Cache hits persist too, so this assertion no longer guards
+        # persistence -- it guards the FIXTURE. A "unique" image coming back
+        # cached means unique_jpeg() is not producing unique bytes, and every
+        # cache test downstream would be silently meaningless.
         assert body["cached"] is False, "unique image was unexpectedly cached"
 
         mine = _find_by_request_id(client, request_id)
@@ -231,6 +232,39 @@ class TestStatistics:
         total = sum(c["percentage"] for c in body["top_classes"])
         # Only the top N are returned, so it can be under 100 but never over.
         assert total <= 100.5
+
+    def test_percentages_share_one_denominator(self, client: httpx.Client) -> None:
+        """Every percentage must be a share of the SAME total.
+
+        The bound in the test above was too loose to catch the real bug: the
+        denominator used to be the sum of the returned slice, so the column
+        always summed to exactly 100 and `<= 100.5` passed no matter what. That
+        overstated every class whenever more than TOP_CLASSES_LIMIT were present.
+
+        Recovering the denominator directly from each row does not work --
+        `percentage` is rounded to 2dp, so a class with 4 objects implies a
+        total anywhere in a ~1.7% band. The largest count carries the smallest
+        relative rounding error, so it anchors the denominator and every other
+        row is checked against it to the precision actually published.
+        """
+        body = client.get("/statistics").json()
+        rows = [c for c in body["top_classes"] if c["percentage"] > 0]
+        if len(rows) < 2:
+            pytest.skip("need at least two classes to compare denominators")
+
+        anchor = max(rows, key=lambda c: c["count"])
+        denominator = anchor["count"] / anchor["percentage"] * 100
+
+        for row in rows:
+            expected = row["count"] / denominator * 100
+            assert abs(row["percentage"] - expected) <= 0.05, (
+                f"{row['class_name']} is a share of a different total: "
+                f"published {row['percentage']}, implied {expected:.2f}"
+            )
+
+        assert denominator >= sum(c["count"] for c in rows) - 1, (
+            "the denominator is smaller than the objects already listed"
+        )
 
     @pytest.mark.parametrize("group_by", ["hour", "day", "week"])
     def test_every_grouping_works(self, client: httpx.Client, group_by: str) -> None:

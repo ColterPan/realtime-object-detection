@@ -33,8 +33,8 @@ cd ../frontend && npx vitest run tests/parity.test.ts
 ```bash
 # Backend
 cd backend
-ruff check . && ruff format --check . && mypy app
-pytest tests -q                      # ~27 tests need `docker compose up -d`
+ruff check . && ruff format --check . && python -m mypy app
+pytest tests -q                      # ~28 tests need `docker compose up -d`
 
 # Frontend
 cd frontend
@@ -44,6 +44,17 @@ npx playwright test                  # needs the stack running
 ```
 
 CI runs all of this. It will not merge red.
+
+Two things about running these that will otherwise cost you an afternoon:
+
+- **Use `python -m mypy`, not `mypy`.** Under Git Bash on Windows the `mypy.exe`
+  console shim exits 1 and prints nothing — even for `mypy --version`. It looks
+  exactly like a type error with the message swallowed.
+- **Chain the checks with `&&`, never `;`, and do not pipe them into `tail`.**
+  An earlier version of my own verification loop was
+  `ruff check . -q 2>&1 | tail -1; echo "ok"`, which reports success regardless
+  of the exit code. It reported green while ruff was failing, and CI was the
+  thing that noticed. Prefer `set -e` and bare commands.
 
 ## Things that will get a PR sent back
 
